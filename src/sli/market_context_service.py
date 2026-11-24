@@ -15,16 +15,15 @@ _closed_ohlc_cache: dict[tuple, tuple[float, list[dict]]] = {}
 def _fetch_market_ohlc(limit: int, start_date: str | None, end_date: str | None,
                        market_meta: dict, board: str | None = None) -> list[dict]:
     key = (limit, "ssi", start_date, end_date, market_meta.get("session_date"), board)
-    if market_meta.get("state") != "CLOSED":
-        return database.fetch_market_ohlc_sessions(
-            limit=limit, source="ssi", start_date=start_date, end_date=end_date, board=board
-        )
-    # Closed-session OHLC does not change tick by tick. Reuse the aggregate for
-    # the value/volume toggle and concurrent widgets; cache age starts after the
-    # expensive query finishes, so full-history queries do not expire mid-scan.
+    # OHLC is a daily SSI feed, not the live quote feed. Reuse one in-flight
+    # aggregate during a session so value/volume and duplicate widget requests
+    # cannot each rescan the same multi-day history against the hot SQLite DB.
+    # The 10-second live TTL keeps the context fresh without tying page loads
+    # to repeated full-range aggregation; closed-session data is stable longer.
+    ttl = 10 if market_meta.get("state") != "CLOSED" else 60
     with _closed_ohlc_lock:
         cached = _closed_ohlc_cache.get(key)
-        if cached and time.monotonic() - cached[0] < 60:
+        if cached and time.monotonic() - cached[0] < ttl:
             return [dict(row) for row in cached[1]]
         rows = database.fetch_market_ohlc_sessions(
             limit=limit, source="ssi", start_date=start_date, end_date=end_date, board=board

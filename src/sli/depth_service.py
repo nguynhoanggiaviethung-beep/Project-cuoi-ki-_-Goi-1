@@ -155,7 +155,29 @@ def build_market_depth(window_minutes=60, source="ssi", market_meta=None,
     """Return either the latest intraday window or all stored sessions in a date range."""
     meta = market_meta or {}
     if not start_date and not end_date:
-        return _build_market_depth_session(window_minutes, source, meta)
+        latest = _build_market_depth_session(window_minutes, source, meta)
+        if latest.get("rows"):
+            return latest
+        # A partial current session may have some bars but no qualified panel.
+        # Walk back over the indexed session-date list and show the newest saved
+        # session with usable depth instead of leaving the overview blank.
+        with database.connect() as db:
+            dates = [str(row[0]) for row in db.execute(
+                "SELECT DISTINCT session_date FROM bars_1m WHERE source=? ORDER BY session_date DESC LIMIT 10",
+                (source,),
+            ).fetchall()]
+        current_date = str(meta.get("session_date") or "")[:10]
+        for date in dates:
+            if date == current_date:
+                continue
+            historical_meta = dict(meta)
+            historical_meta.update(session_date=date, state="CLOSED", effective_now=None)
+            historical = _build_market_depth_session(390, source, historical_meta)
+            if historical.get("rows"):
+                historical.update(history_fallback=True, requested_session_date=current_date or None,
+                    message=f"Phiên hiện tại chưa có đủ bar độ sâu; đang hiển thị phiên SSI đã lưu gần nhất ({date}).")
+                return historical
+        return latest
     with database.connect() as db:
         clauses = ["source=?"]
         args = [source]

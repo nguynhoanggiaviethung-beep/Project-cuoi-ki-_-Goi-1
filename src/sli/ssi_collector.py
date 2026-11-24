@@ -14,6 +14,7 @@ from ssi_sdk.exceptions import AuthenticationError, ReauthenticationRequired
 from ssi_sdk.models.streaming import QuoteMessage, TradeMessage
 
 from . import config, database, daily_archive
+from .collector_spool import CollectorSpool
 from .analytics import map_message, number_or_none, _to_local_timestamp
 from .market_clock import get_market_state
 
@@ -70,10 +71,12 @@ class SsiCollector:
         self.runtime=runtime; self._stop=threading.Event(); self._thread=None
         self.worker_id=worker_id
         self._stream=None; self._lock=threading.Lock(); self._writer=None
-        self._history_thread=None; self._pending_quotes=queue.Queue()
-        self._pending_signal=threading.Event(); self._pending_trades=queue.Queue()
-        self._bar_writer=None; self._pending_bar_jobs={}; self._bar_jobs_lock=threading.Lock()
-        self._bar_signal=threading.Event()
+        queue_limit=max(1000,int(os.getenv("SSI_QUEUE_MAX_ITEMS","20000")))
+        self._history_thread=None; self._pending_quotes=queue.Queue(maxsize=queue_limit)
+        self._pending_signal=threading.Event(); self._pending_trades=queue.Queue(maxsize=queue_limit)
+        self._spool=CollectorSpool(); self._spool_lock=threading.RLock()
+        self._spool_depth={"quote":self._spool.depth("quote"),"trade":self._spool.depth("trade")}
+        self._spilling={kind:depth>0 for kind,depth in self._spool_depth.items()}
         self._board_by_symbol={}
 
     def start(self):
@@ -82,9 +85,7 @@ class SsiCollector:
             self._stop.clear()
             self._clear_queue(self._pending_quotes)
             self._clear_queue(self._pending_trades)
-            with self._bar_jobs_lock:self._pending_bar_jobs.clear()
             self._pending_signal.clear()
-            self._bar_signal.clear()
             self.runtime.update(mode="ssi",connection_status="connecting",provider="SSI FastConnect · all listed stocks",
                 last_error=None,messages_received=0,rows_valid=0,rows_invalid=0,duplicate_messages=0,queue_dropped=0,reconnect_count=0,
                 queue_depth=0,queue_coalesced=0,last_message_at=None,last_persisted_at=None,
@@ -96,6 +97,7 @@ class SsiCollector:
                 watchlist=config.WATCHLIST,universe_status="loading",subscription_status="pending",
                 subscription_ack_count=0,subscription_topics=[],subscribed_boards=[],subscription_error=None,
                 trade_subscription_status="pending",trade_subscription_topics=[])
+            self.runtime.update(queue_depth=self._spool_depth["quote"],trade_queue_depth=self._spool_depth["trade"])
             self._thread=threading.Thread(target=self._run,name="sli-ssi-stream",daemon=True);self._thread.start();return True
 
     def stop(self):
@@ -110,6 +112,42 @@ class SsiCollector:
         while True:
             try: pending.get_nowait()
             except queue.Empty: return
+
+    def _enqueue_pending(self, kind, pending, item):
+        """Bound RAM use and preserve FIFO after overflow by spooling subsequent items."""
+        with self._spool_lock:
+            if self._spilling[kind]:
+                self._spool.put(kind,item)
+                self._spool_depth[kind]+=1
+                self.runtime.increment("spooled_quote_count" if kind=="quote" else "spooled_trade_count")
+                return "spooled"
+            try:
+                pending.put_nowait(item)
+                return "queued"
+            except queue.Full:
+                self._spilling[kind]=True
+                self._spool.put(kind,item)
+                self._spool_depth[kind]+=1
+                self.runtime.increment("spooled_quote_count" if kind=="quote" else "spooled_trade_count")
+                return "spooled"
+
+    def _next_spooled(self, kind, limit):
+        with self._spool_lock:
+            rows=self._spool.peek(kind,limit)
+            if not rows:
+                self._spilling[kind]=False
+            return rows
+
+    def _spool_remaining_memory(self, kind, pending):
+        drained=[]
+        while True:
+            try:drained.append(pending.get_nowait())
+            except queue.Empty:break
+        if drained:
+            with self._spool_lock:
+                self._spilling[kind]=True
+                self._spool.requeue(kind,drained)
+                self._spool_depth[kind]+=len(drained)
 
     @staticmethod
     def _make_config():
@@ -393,30 +431,44 @@ class SsiCollector:
             "source_delay_seconds":delay,"validation_status":"valid" if source_ts_vn else "missing_source_timestamp"}
 
     def _write_loop(self):
-        while not self._stop.is_set() or not self._pending_quotes.empty() or not self._pending_trades.empty():
+        while (not self._stop.is_set() or not self._pending_quotes.empty() or not self._pending_trades.empty()
+               or sum(self._spool_depth.values())>0):
+            failed_batch=False
             self._pending_signal.wait(timeout=.25)
             batch=[]
             for _ in range(1000):
                 try: batch.append(self._pending_quotes.get_nowait())
                 except queue.Empty: break
-            depth=self._pending_quotes.qsize()
+            quote_spool_ids=[]
+            if not batch:
+                spooled=self._next_spooled("quote",1000)
+                quote_spool_ids=[row[0] for row in spooled]
+                batch=[row[1] for row in spooled]
+            depth=self._pending_quotes.qsize()+self._spool_depth["quote"]
             trade_batch=[]
             for _ in range(500):
                 try:trade_batch.append(self._pending_trades.get_nowait())
                 except queue.Empty:break
+            trade_spool_ids=[]
+            if not trade_batch:
+                spooled=self._next_spooled("trade",500)
+                trade_spool_ids=[row[0] for row in spooled]
+                trade_batch=[row[1] for row in spooled]
             self._pending_signal.clear()
             if not self._pending_quotes.empty() or not self._pending_trades.empty():
                 self._pending_signal.set()
             self.runtime.update(queue_depth=depth)
-            self.runtime.update(trade_queue_depth=self._pending_trades.qsize())
+            self.runtime.update(trade_queue_depth=self._pending_trades.qsize()+self._spool_depth["trade"])
             if batch:
                 self.runtime.update(quote_persistence_status="writing")
-                self._persist_with_retry("daily quote archive", lambda: daily_archive.persist_quote_batch(batch))
                 try:
                     counts=self._persist_with_retry("SQLite quote batch", lambda: database.insert_observation_batch(
                         batch,"ssi",refresh_bars=False))
                     if counts is not None:
-                        self._enqueue_bar_jobs(counts.pop("bar_refresh_jobs",[]))
+                        bar_jobs=counts.pop("bar_refresh_jobs",[])
+                        for observation,observation_id,metrics in bar_jobs:
+                            self._spool.put("bar",{"observation":observation,"observation_id":observation_id,"metrics":metrics})
+                        self._persist_with_retry("daily quote archive", lambda: daily_archive.persist_quote_batch(batch))
                         self.runtime.increment("duplicate_messages",counts["duplicate"])
                         self.runtime.increment("rows_valid",counts["valid"]);self.runtime.increment("rows_invalid",counts["invalid"])
                         if counts.get("last_persisted_at"):
@@ -424,16 +476,30 @@ class SsiCollector:
                                 quote_persistence_status="saved" if counts["valid"] else "saved_invalid_only")
                         else:
                             self.runtime.update(quote_persistence_status="duplicate_only" if counts["duplicate"] else "failed")
+                        if quote_spool_ids:
+                            self._spool.ack(quote_spool_ids)
+                            self._spool_depth["quote"]=max(0,self._spool_depth["quote"]-len(quote_spool_ids))
                     else:
+                        if not quote_spool_ids:
+                            self._spool.requeue("quote",batch)
+                            self._spool_depth["quote"]+=len(batch)
+                            self._spilling["quote"]=True
                         self.runtime.update(quote_persistence_status="failed")
                 except Exception as exc:
+                    if not quote_spool_ids:
+                        self._spool.requeue("quote",batch)
+                        self._spool_depth["quote"]+=len(batch)
+                    else:
+                        self._spilling["quote"]=True
+                    time.sleep(1)
+                    failed_batch=True
                     self.runtime.update(quote_persistence_status="failed",last_error=f"SQLite quote batch: {str(exc)[:180]}")
             if trade_batch:
                 self.runtime.update(trade_persistence_status="writing")
-                self._persist_with_retry("daily trade archive", lambda: daily_archive.persist_trade_batch(trade_batch))
                 try:
                     counts=self._persist_with_retry("SQLite trade batch", lambda: database.insert_trade_batch(trade_batch,"ssi"))
                     if counts is not None:
+                        self._persist_with_retry("daily trade archive", lambda: daily_archive.persist_trade_batch(trade_batch))
                         self.runtime.increment("trade_messages_saved",counts["inserted"])
                         self.runtime.increment("trade_messages_dropped",counts["invalid"])
                         if counts.get("last_persisted_at"):
@@ -441,47 +507,33 @@ class SsiCollector:
                                 trade_persistence_status="saved" if counts["inserted"] else "saved_invalid_only")
                         else:
                             self.runtime.update(trade_persistence_status="duplicate_only" if counts["duplicate"] else "failed")
+                        if trade_spool_ids:
+                            self._spool.ack(trade_spool_ids)
+                            self._spool_depth["trade"]=max(0,self._spool_depth["trade"]-len(trade_spool_ids))
                     else:
+                        if not trade_spool_ids:
+                            self._spool.requeue("trade",trade_batch)
+                            self._spool_depth["trade"]+=len(trade_batch)
+                            self._spilling["trade"]=True
                         self.runtime.update(trade_persistence_status="failed")
                 except Exception as exc:
+                    if not trade_spool_ids:
+                        self._spool.requeue("trade",trade_batch)
+                        self._spool_depth["trade"]+=len(trade_batch)
+                    else:
+                        self._spilling["trade"]=True
+                    time.sleep(1)
+                    failed_batch=True
                     self.runtime.update(trade_persistence_status="failed",last_error=f"SQLite trade batch: {str(exc)[:180]}")
-
-    def _enqueue_bar_jobs(self, jobs):
-        if not jobs:return
-        with self._bar_jobs_lock:
-            for observation,observation_id,metrics in jobs:
-                stamp=observation.get("received_at_vn") or observation.get("received_at_utc") or ""
-                try:
-                    minute=datetime.fromisoformat(stamp.replace("Z","+00:00")).astimezone(
-                        config.TIMEZONE).replace(second=0,microsecond=0).isoformat(timespec="minutes")
-                except (ValueError,TypeError):
-                    continue
-                key=(observation["symbol"],minute)
-                previous=self._pending_bar_jobs.get(key)
-                if previous is None or observation_id>previous[1]:
-                    self._pending_bar_jobs[key]=(observation,observation_id,metrics)
-            self._bar_signal.set()
-
-    def _bar_refresh_loop(self):
-        while (not self._stop.is_set()
-               or (self._writer is not None and self._writer.is_alive())
-               or self._pending_bar_jobs):
-            self._bar_signal.wait(timeout=.5)
-            jobs=[]
-            with self._bar_jobs_lock:
-                for key in list(self._pending_bar_jobs)[:25]:
-                    jobs.append(self._pending_bar_jobs.pop(key))
-                if not self._pending_bar_jobs:
-                    self._bar_signal.clear()
-            if not jobs:
-                continue
-            self._persist_with_retry(
-                "SQLite bar refresh",
-                lambda: database.refresh_observation_bar_batch(jobs,"ssi"))
+            if self._stop.is_set() and failed_batch:
+                self._spool_remaining_memory("quote",self._pending_quotes)
+                self._spool_remaining_memory("trade",self._pending_trades)
+                break
 
     def _persist_with_retry(self, label, write):
         delay=.25
-        while True:
+        max_attempts=max(1,int(os.getenv("SSI_WRITE_RETRY_ATTEMPTS","5")))
+        for attempt in range(max_attempts):
             try:
                 return write()
             except sqlite3.OperationalError as exc:
@@ -491,18 +543,21 @@ class SsiCollector:
                 ))
                 if not retryable:
                     self.runtime.update(last_error=f"{label}: {str(exc)[:180]}")
-                    _LOG.exception("Lỗi ghi %s; batch hiện tại không thể lưu.", label)
-                    return None
+                    _LOG.exception("Lỗi ghi %s; chuyển batch sang spool bền.", label)
+                    raise
                 status_key="trade_persistence_status" if "trade" in label.lower() else "quote_persistence_status" if "quote" in label.lower() else None
                 if status_key:self.runtime.update(**{status_key:"retrying"})
                 self.runtime.update(last_error=f"{label}: SQLite tạm thời không ghi được; đang giữ batch và thử lại")
                 _LOG.warning("SQLite chưa ghi được %s (%s); giữ batch, thử lại sau %.2f giây.", label, str(exc)[:120], delay)
                 time.sleep(delay)
                 delay=min(delay*2,5.0)
+                if attempt+1>=max_attempts:
+                    raise
             except Exception as exc:
                 self.runtime.update(last_error=f"{label}: {str(exc)[:180]}")
-                _LOG.exception("Lỗi ghi %s; batch hiện tại không thể lưu.", label)
-                return None
+                _LOG.exception("Lỗi ghi %s; chuyển batch sang spool bền.", label)
+                raise
+        raise RuntimeError(f"Đã hết số lần thử ghi {label}; batch được giữ trong spool.")
 
     def _run(self):
         auth=None;stream=None;run_id=database.start_collector_run(self.worker_id,os.getpid());run_status="failed"
@@ -512,8 +567,6 @@ class SsiCollector:
             _enable_automatic_data_reauthentication(auth)
             symbols=self._load_catalog(auth)
             if not symbols:raise RuntimeError("SSI catalog không trả về cổ phiếu thường; không dùng dữ liệu giả lập.")
-            self._bar_writer=threading.Thread(target=self._bar_refresh_loop,name="sli-ssi-bar-writer",daemon=True)
-            self._bar_writer.start()
             self._writer=threading.Thread(target=self._write_loop,name="sli-ssi-db-writer",daemon=True);self._writer.start()
             stream=Stream(auth);client=stream.streaming;self._stream=client
             def on_connection(event):
@@ -533,8 +586,9 @@ class SsiCollector:
                     # SSI also publishes index aggregates on trade topics. Keep only listed stocks.
                     if trade["symbol"] not in self._board_by_symbol:
                         self.runtime.increment("trade_messages_filtered");return
-                    self._pending_trades.put_nowait(trade)
-                    self.runtime.update(last_trade_received_at=trade["received_at_utc"],trade_queue_depth=self._pending_trades.qsize())
+                    self._enqueue_pending("trade",self._pending_trades,trade)
+                    self.runtime.update(last_trade_received_at=trade["received_at_utc"],
+                        trade_queue_depth=self._pending_trades.qsize()+self._spool_depth["trade"])
                     self._pending_signal.set();return
                 # SSI shares many event types on one callback; only order-book quotes and public trades are stored.
                 if not isinstance(message,QuoteMessage) and not (isinstance(message,dict) and ("bids" in message or "bid_prices" in message)):return
@@ -552,8 +606,8 @@ class SsiCollector:
                         continue
                     observation["market"]=board
                     symbol=observation["symbol"]
-                    self._pending_quotes.put_nowait(observation)
-                    depth=self._pending_quotes.qsize()
+                    self._enqueue_pending("quote",self._pending_quotes,observation)
+                    depth=self._pending_quotes.qsize()+self._spool_depth["quote"]
                     self.runtime.update(last_message_at=observation["received_at_utc"],queue_depth=depth)
                     self._pending_signal.set()
             client.on_connection=on_connection;client.on_data=on_data;client.connect()
@@ -594,14 +648,14 @@ class SsiCollector:
             run_status="failed"
             if not self._stop.is_set():self.runtime.update(connection_status="error",last_error=str(exc)[:240]);database.log_ingestion_error(str(exc)[:240],source="ssi")
         finally:
+            self._stop.set()
             if stream:
                 try:stream.streaming.disconnect()
                 except Exception:pass
             if self._history_thread and self._history_thread.is_alive():self._history_thread.join()
             if self._writer and self._writer.is_alive():self._writer.join()
-            self._bar_signal.set()
-            if self._bar_writer and self._bar_writer.is_alive():self._bar_writer.join()
             daily_archive.close_all()
+            self._spool.close()
             if auth:
                 try:auth.close()
                 except Exception:pass

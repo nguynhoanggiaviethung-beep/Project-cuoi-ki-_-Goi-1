@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, database
+from . import config, database, ops_status
 from .detail_service import build_detail
 from .investor_service import build_watchlist_live, build_positions_live
 from .market_context_service import get_market_turnover
@@ -50,6 +50,21 @@ def _health_snapshot_loop():
                 worker_run = database.latest_collector_run(timeout=1)
         except Exception:
             busy = True
+        heartbeat = ops_status.read_collector_heartbeat()
+        if (worker_run and heartbeat and worker_run.get("ended_at") is None
+                and heartbeat.get("run_id") == worker_run.get("id")):
+            state = heartbeat.get("state") if isinstance(heartbeat.get("state"), dict) else {}
+            worker_run.update({key: state.get(key) for key in (
+                "connection_status", "messages_received", "rows_valid", "rows_invalid",
+                "duplicate_messages", "reconnect_count", "queue_dropped", "last_message_at",
+                "last_error", "subscription_status", "subscription_topics", "subscribed_boards",
+                "subscription_ack_count", "subscription_error", "quote_persistence_status",
+                "trade_subscription_status", "trade_subscription_topics", "trade_persistence_status",
+                "last_persisted_at", "trade_messages_received", "trade_messages_saved",
+                "trade_messages_dropped", "trade_messages_filtered", "last_trade_received_at",
+                "last_trade_persisted_at", "queue_depth", "trade_queue_depth")})
+            worker_run["heartbeat_at"] = heartbeat.get("heartbeat_at")
+            worker_run["process_id"] = heartbeat.get("process_id") or worker_run.get("process_id")
         try:
             with database.read_only_scope():
                 persisted_at = database.latest_observation_received_at("ssi", timeout=1)
@@ -262,11 +277,10 @@ async def market_stream(request: Request):
                 yield "event: market_state\ndata: "+json.dumps(meta,ensure_ascii=False)+"\n\n"
                 prior_state=state_key
             if meta["state"]=="IN_SESSION":
-                with database.read_only_scope():
-                    payload=await asyncio.to_thread(
-                        overview, symbol="__all__", limit=240, window_minutes=60, phase=None
-                    )
-                yield "event: data_diff\ndata: "+json.dumps({"meta":meta,"data":payload},ensure_ascii=False,default=str)+"\n\n"
+                # The browser only uses this event as a refresh hint. Computing
+                # and serializing the full overview duplicated expensive reads
+                # for every open tab every few seconds and starved the UI.
+                yield "event: data_diff\ndata: "+json.dumps({"meta":meta},ensure_ascii=False)+"\n\n"
                 until_change=max(0.25,(datetime.fromisoformat(meta["next_change_at"])-get_clock_now()).total_seconds()/meta.get("clock_speed",1)) if meta.get("next_change_at") else 60
                 await asyncio.sleep(min(meta["refresh_seconds"] or 5,until_change))
             else:
@@ -1262,8 +1276,9 @@ def intraday_profile(symbol: str | None = None, window_minutes: int = Query(defa
     if selected_source in {"live", "ssi"}:
         # Aggregate in a streaming database pass instead of building hundreds
         # of thousands of ticker-minute objects in the API process.
-        profile = database.aggregate_historical_bar_profile(
-            selected_source, start_at, end_exclusive, symbol
+        profile = _aggregate_overview_bar_profile(
+            selected_source, start_at, end_exclusive, symbol,
+            split_session=(not historical_range and window_minutes >= 300),
         )
         session_date = profile[-1]["minute"][:10] if profile else None
         latest_bar = profile[-1]["minute"] if profile else None
@@ -1300,6 +1315,38 @@ def intraday_profile(symbol: str | None = None, window_minutes: int = Query(defa
             "session_date":session_date,"as_of":latest_bar,"data_as_of":latest_bar,
             "sessions_count":len({str(row.get("minute_vn") or "")[:10] for row in bars_data}),
             "note": "Chỉ dùng bar một phút đã hoàn tất; mỗi phút lấy trung vị bar của từng mã, sau đó lấy trung vị giữa các mã. Số mã tham gia được ghi tại từng điểm."}
+
+
+def _aggregate_overview_bar_profile(source, start_at, end_before, symbol=None, *, split_session=False):
+    """Reuse the sealed morning bars while reading only the active afternoon slice."""
+    if not split_session:
+        return database.aggregate_historical_bar_profile(source, start_at, end_before, symbol)
+    try:
+        start_dt=datetime.fromisoformat(str(start_at).replace("Z","+00:00"))
+        end_dt=datetime.fromisoformat(str(end_before).replace("Z","+00:00"))
+        if start_dt.tzinfo is None:start_dt=start_dt.replace(tzinfo=config.TIMEZONE)
+        if end_dt.tzinfo is None:end_dt=end_dt.replace(tzinfo=config.TIMEZONE)
+        start_dt=start_dt.astimezone(config.TIMEZONE);end_dt=end_dt.astimezone(config.TIMEZONE)
+        morning_start=datetime.combine(end_dt.date(),datetime.strptime("09:00","%H:%M").time(),tzinfo=config.TIMEZONE)
+        morning_end=datetime.combine(end_dt.date(),datetime.strptime("11:30","%H:%M").time(),tzinfo=config.TIMEZONE)
+        afternoon_start=datetime.combine(end_dt.date(),datetime.strptime("13:00","%H:%M").time(),tzinfo=config.TIMEZONE)
+        if not (start_dt <= morning_start and end_dt > afternoon_start):
+            return database.aggregate_historical_bar_profile(source,start_at,end_before,symbol)
+    except (TypeError,ValueError):
+        return database.aggregate_historical_bar_profile(source,start_at,end_before,symbol)
+    morning=_cached_morning_bar_profile(source,end_dt.date().isoformat(),symbol.upper() if symbol else None,
+                                         int(time.monotonic()//60))
+    afternoon_begin=max(start_dt,afternoon_start).isoformat(timespec="minutes")
+    afternoon=database.aggregate_historical_bar_profile(source,afternoon_begin,end_before,symbol)
+    return sorted([*morning,*afternoon],key=lambda row:row["minute"])
+
+
+@lru_cache(maxsize=256)
+def _cached_morning_bar_profile(source,session_date,symbol,minute_bucket):
+    day=datetime.fromisoformat(session_date).date()
+    start=datetime.combine(day,datetime.strptime("09:00","%H:%M").time(),tzinfo=config.TIMEZONE).isoformat(timespec="minutes")
+    end=datetime.combine(day,datetime.strptime("11:30","%H:%M").time(),tzinfo=config.TIMEZONE).isoformat(timespec="minutes")
+    return database.aggregate_historical_bar_profile(source,start,end,symbol)
 
 
 @app.get("/api/market-depth")

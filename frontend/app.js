@@ -366,6 +366,8 @@ async function loadSymbols() {
   });
 }
 async function loadOverview() {
+  // The SSI-specific enhanced loader owns the dashboard; skip the legacy full-table request.
+  if (window.enhancedOverviewInstalled) return;
   let overviewCoreRendered = false;
   try {
     await loadSymbols();
@@ -666,12 +668,12 @@ for(const eventName of ['market_state','data_diff','heartbeat'])marketEvents.add
     const latestDate=meta.latest_historical_date;
     const historyDateChanged=Boolean(latestDate&&observedHistoricalDate&&latestDate!==observedHistoricalDate);
     if(latestDate)observedHistoricalDate=latestDate;
-    if(!document.hidden&&(eventName==='heartbeat'||eventName==='market_state'))refreshStatus();
+    if(!document.hidden&&eventName==='market_state')refreshStatus();
     if(eventName==='market_state')lastOverviewStreamRefreshAt=Date.now();
     if(!document.hidden&&(eventName==='data_diff'||historyDateChanged)){
       if(historyDateChanged)window.invalidateOverviewDateBounds?.();
       const now=Date.now(),refreshDue=historyDateChanged||now-lastOverviewStreamRefreshAt>=60000;
-      if(refreshDue){lastOverviewStreamRefreshAt=now;window.enhancedRefresh?.();}
+      if(refreshDue){lastOverviewStreamRefreshAt=now;const refresh=historyDateChanged?window.enhancedRefresh:(window.refreshLiveOverview||window.enhancedRefresh);refresh?.();}
     }
   }catch(_){ }
 });

@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
-$Runner = Join-Path $PSScriptRoot "run_ssi_worker.py"
+$Runner = Join-Path $PSScriptRoot "ssi_supervisor.py"
 $Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $EnvFile = Join-Path $ProjectRoot ".env"
 $TaskName = "Stock Liquidity Intelligence - SSI Collector"
@@ -18,8 +18,7 @@ $Action = New-ScheduledTaskAction -Execute $Python `
     -Argument ("-u `"{0}`"" -f $Runner) `
     -WorkingDirectory $ProjectRoot
 $Triggers = @(
-    (New-ScheduledTaskTrigger -AtLogOn -User $Account),
-    (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At "8:45AM")
+    (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At "8:55AM")
 )
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 `
@@ -28,7 +27,7 @@ $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun `
 $Principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Triggers `
     -Settings $Settings -Principal $Principal -Description `
-    "Thu thập SSI FastConnect vào SQLite trong phiên; chạy khi đăng nhập và lúc 08:45 các ngày trong tuần." -Force | Out-Null
+    "Supervisor chỉ chạy SSI FastConnect từ 08:55 đến 15:05 ngày làm việc; dừng graceful và xả hàng đợi/spool." -Force | Out-Null
 Write-Output "Đã đăng ký tác vụ '$TaskName' cho tài khoản hiện tại."
-Write-Output "Tác vụ chạy khi đăng nhập và 08:45 thứ Hai–thứ Sáu; log tại logs\ssi_worker.log."
+Write-Output "Tác vụ chạy 08:55 thứ Hai–thứ Sáu; supervisor dừng sau 15:05 khi worker đã xả hoặc spool hóa batch còn lại."
 Write-Output "Tác vụ không lưu giá trị khóa trong Task Scheduler; worker đọc .env tại project."

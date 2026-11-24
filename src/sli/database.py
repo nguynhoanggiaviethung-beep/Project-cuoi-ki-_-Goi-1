@@ -604,11 +604,14 @@ def connect(timeout=30):
         db = sqlite3.connect(config.DB_PATH, timeout=timeout, factory=_ClosingConnection)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
-    db.execute(f"PRAGMA busy_timeout = {max(5000, int(timeout * 1000))}")
+    db.execute(f"PRAGMA busy_timeout = {max(config.SQLITE_BUSY_TIMEOUT_MS, int(timeout * 1000))}")
     db.execute("PRAGMA synchronous = NORMAL")
     db.execute("PRAGMA cache_size = -8192")
     if read_only:
         db.execute("PRAGMA query_only = ON")
+    else:
+        db.execute(f"PRAGMA wal_autocheckpoint = {config.SQLITE_WAL_AUTOCHECKPOINT_PAGES}")
+        db.execute(f"PRAGMA journal_size_limit = {config.SQLITE_JOURNAL_SIZE_LIMIT_BYTES}")
     return db
 
 
@@ -1823,6 +1826,23 @@ def insert_observation_batch(observations, source="ssi", evaluate_alerts=True, r
                 observation_id=_insert(db,observation,source,refresh_bar=False,metrics=metrics)
                 if observation_id is None:
                     counts["duplicate"]+=1
+                    if not refresh_bars:
+                        received_vn=observation.get("received_at_vn") or _to_vietnam_time(observation.get("received_at_utc"))
+                        event_time=(observation.get("source_ts_vn") or observation.get("source_timestamp")
+                                    or observation.get("received_at_utc") or received_vn)
+                        digest=payload_hash({"symbol":observation["symbol"],"market":observation.get("market","HOSE"),
+                            "event_time":event_time,"book":{field:observation.get(field) for field in OBS_FIELDS}})
+                        existing=db.execute("SELECT id FROM observations WHERE source=? AND payload_hash=?",
+                                             (source,digest)).fetchone()
+                        if existing:
+                            stamp=observation.get("received_at_vn") or observation.get("received_at_utc") or ""
+                            try:
+                                minute=datetime.fromisoformat(stamp.replace("Z","+00:00")).astimezone(config.TIMEZONE).replace(
+                                    second=0,microsecond=0).isoformat(timespec="minutes")
+                            except (ValueError,TypeError):
+                                minute=None
+                            if minute:
+                                refresh_groups[(observation["symbol"],minute)]=(observation,existing["id"],metrics)
                     continue
                 counts["inserted"]+=1
                 counts["valid" if observation.get("validation_status")=="valid" else "invalid"]+=1
@@ -1972,16 +1992,44 @@ def list_catalog_boards(source="ssi"):
 def fetch_market_breadth(limit=90, source="ssi", start_date=None, end_date=None, board=None):
     limit=max(2,min(int(limit),10000))
     selected_board=str(board or "").strip().upper() or None
+    start_db=str(start_date).replace("-","/")[:10] if start_date else None
+    end_db=str(end_date).replace("-","/")[:10] if end_date else None
+    date_filters=[]
+    date_params=[]
+    if start_db:
+        date_filters.append("AND h.trading_date>=?")
+        date_params.append(start_db)
+    if end_db:
+        date_filters.append("AND h.trading_date<=?")
+        date_params.append(end_db)
+    date_filter=" ".join(date_filters)
+    prior_cte="prior AS (SELECT symbol,trading_date,close_price,volume FROM historical_prices WHERE 0)"
+    prior_params=[]
+    if start_db:
+        prior_cte="""prior AS (
+            SELECT h.symbol,h.trading_date,h.close_price,h.volume
+            FROM universe u CROSS JOIN historical_prices h
+            WHERE h.source=? AND h.symbol=u.symbol AND h.timeframe='1d'
+              AND h.trading_date=(SELECT MAX(p.trading_date) FROM historical_prices p
+                WHERE p.source=? AND p.symbol=h.symbol AND p.timeframe='1d'
+                  AND p.trading_date<? AND p.close_price IS NOT NULL)
+        )"""
+        prior_params=[source,source,start_db]
     with connect() as db:
         rows=db.execute("""WITH universe AS (
             SELECT symbol,board FROM securities_catalog
             WHERE source=? AND lower(trim(stock_type))='stock'
               AND (? IS NULL OR upper(trim(board))=?)
+        ), """+prior_cte+""", selected AS (
+            SELECT h.symbol,h.trading_date,h.close_price,h.volume
+            FROM universe u CROSS JOIN historical_prices h
+            WHERE h.source=? AND h.symbol=u.symbol AND h.timeframe='1d'
+              AND h.close_price IS NOT NULL """+date_filter+"""
+            UNION ALL SELECT symbol,trading_date,close_price,volume FROM prior
         ), daily AS (
-            SELECT h.symbol,h.trading_date,h.close_price,h.volume,
-              LAG(h.close_price) OVER(PARTITION BY h.symbol ORDER BY h.trading_date) AS prior_close
-            FROM historical_prices h JOIN universe u ON u.symbol=h.symbol
-            WHERE h.source=? AND h.timeframe='1d' AND h.close_price IS NOT NULL
+            SELECT symbol,trading_date,close_price,volume,
+              LAG(close_price) OVER(PARTITION BY symbol ORDER BY trading_date) AS prior_close
+            FROM selected
         ), breadth AS (
             SELECT trading_date,
               SUM(CASE WHEN close_price>prior_close THEN 1 ELSE 0 END) AS advancing,
@@ -1991,10 +2039,12 @@ def fetch_market_breadth(limit=90, source="ssi", start_date=None, end_date=None,
               COUNT(DISTINCT symbol) AS observed_symbols,
               SUM(CASE WHEN prior_close IS NULL THEN 1 ELSE 0 END) AS no_prior_close,
               (SELECT COUNT(*) FROM universe) AS total_symbols
-            FROM daily WHERE prior_close IS NOT NULL GROUP BY trading_date
-        ) SELECT * FROM breadth WHERE (? IS NULL OR replace(trading_date,'/','-')>=?)
-          AND (? IS NULL OR replace(trading_date,'/','-')<=?) ORDER BY trading_date DESC LIMIT ?""",
-          (source,selected_board,selected_board,source,start_date,start_date,end_date,end_date,limit)).fetchall()
+            FROM daily WHERE prior_close IS NOT NULL
+              AND (? IS NULL OR trading_date>=?) AND (? IS NULL OR trading_date<=?)
+            GROUP BY trading_date
+        ) SELECT * FROM breadth ORDER BY trading_date DESC LIMIT ?""",
+          (source,selected_board,selected_board,*prior_params,source,*date_params,
+           start_db,start_db,end_db,end_db,limit)).fetchall()
     return list(reversed([dict(row) for row in rows]))
 
 
@@ -2151,10 +2201,11 @@ def historical_session_coverage(trading_date, source="ssi", board=None):
         row=db.execute("""SELECT COUNT(DISTINCT h.symbol) present,
             (SELECT COUNT(*) FROM securities_catalog c WHERE c.source=? AND lower(c.stock_type)='stock'
               AND (? IS NULL OR upper(trim(c.board))=?)) expected
-            FROM historical_prices h JOIN securities_catalog c ON c.source=h.source AND c.symbol=h.symbol
-            WHERE h.source=? AND h.timeframe='1d' AND h.trading_date=? AND lower(c.stock_type)='stock'
-              AND (? IS NULL OR upper(trim(c.board))=?)""",
-            (source,selected_board,selected_board,source,day,selected_board,selected_board)).fetchone()
+            FROM securities_catalog c CROSS JOIN historical_prices h
+            WHERE c.source=? AND lower(c.stock_type)='stock'
+              AND (? IS NULL OR upper(trim(c.board))=?)
+              AND h.source=c.source AND h.symbol=c.symbol AND h.timeframe='1d' AND h.trading_date=?""",
+            (source,selected_board,selected_board,source,selected_board,selected_board,day)).fetchone()
     return {"present":int(row["present"] or 0),"expected":int(row["expected"] or 0)}
 
 

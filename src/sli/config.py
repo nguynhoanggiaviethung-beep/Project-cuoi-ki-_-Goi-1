@@ -8,6 +8,9 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT_DIR / ".env")
 
 DB_PATH = Path(os.getenv("DB_PATH", str(ROOT_DIR / "database" / "sli.sqlite3")))
+SQLITE_BUSY_TIMEOUT_MS = max(5000, int(os.getenv("SQLITE_BUSY_TIMEOUT_MS", "10000")))
+SQLITE_WAL_AUTOCHECKPOINT_PAGES = max(100, int(os.getenv("SQLITE_WAL_AUTOCHECKPOINT_PAGES", "1000")))
+SQLITE_JOURNAL_SIZE_LIMIT_BYTES = max(16 * 1024 * 1024, int(os.getenv("SQLITE_JOURNAL_SIZE_LIMIT_BYTES", str(64 * 1024 * 1024))))
 WATCHLIST = [item.strip().upper() for item in os.getenv("WATCHLIST", "FPT,HPG,VPB").split(",") if item.strip()]
 SYMBOL_MARKETS = {
     item.split(":", 1)[0].strip().upper(): item.split(":", 1)[1].strip().upper()
