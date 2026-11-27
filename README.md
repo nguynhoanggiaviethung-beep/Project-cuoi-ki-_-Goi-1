@@ -138,7 +138,7 @@ Worker có khóa chống chạy trùng. Không chạy lệnh worker chỉ vì tr
 
 ### Tự khởi chạy collector khi đăng nhập Windows
 
-Tùy chọn này đăng ký hai tác vụ Task Scheduler: supervisor collector lúc 08:55 và đồng bộ OHLC SSI lúc 15:10 từ thứ Hai đến thứ Sáu. Máy cần bật, đăng nhập và có kết nối mạng. Tác vụ OHLC có khóa chống chạy trùng với supervisor và chỉ ghi sau khi xác nhận collector đã dừng sạch.
+Tùy chọn này đăng ký các tác vụ Task Scheduler: supervisor collector lúc 08:55, đồng bộ OHLC SSI lúc 15:10 và catch-up lúc 02:00/15:30 từ thứ Hai đến thứ Sáu. Máy cần bật, đăng nhập và có kết nối mạng. Tác vụ OHLC có khóa chống chạy trùng với supervisor và chỉ ghi sau khi xác nhận collector đã dừng sạch.
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
@@ -159,7 +159,7 @@ Chỉ mở giao diện tại <http://127.0.0.1:8501/> và chỉ khởi chạy b�
 ## Đồng bộ lịch sử và vận hành dữ liệu
 
 - Lúc 15:05, supervisor dừng collector graceful; chỉ khi lượt thu thập hôm nay có trạng thái `stopped`, bộ đếm hàng đợi bằng 0 và spool quote/trade/bar rỗng mới khởi chạy `scripts/daily_ohlc_worker.py`.
-- Worker OHLC gọi SSI REST tuần tự, cách nhau tối thiểu 1 giây, chỉ bổ sung mã thiếu cho phiên vừa đóng, ghi tiến độ/độ phủ từng mã nguyên tử tại `database/ops/daily-ohlc-sync.json` và thử lại các mã thiếu lúc 15:30, 16:00, 17:00, 18:00. Không backfill phiên cũ trong tác vụ này. Đây là giới hạn bảo thủ phía ứng dụng; điều khoản/quota SSI có hiệu lực cần được xác nhận riêng trước khi tăng tốc.
+- Worker OHLC sau phiên gọi SSI REST tuần tự, cách nhau tối thiểu 1 giây. Tác vụ catch-up chạy lúc 02:00 trước phiên mới, kiểm tra tối đa 5 phiên giao dịch gần nhất và bù OHLC còn thiếu cho tới phiên đã đủ; chỉ ghi khi collector không chạy và spool quote/trade/bar rỗng. Tiến độ từng mã được ghi nguyên tử tại `database/ops/daily-ohlc-sync.json`; nếu bị gián đoạn, lượt sau chỉ gọi lại các mã/ngày còn thiếu. Dashboard chỉ đọc dữ liệu đã lưu, không đồng bộ REST trong request giao diện. Đây là giới hạn bảo thủ phía ứng dụng; điều khoản/quota SSI có hiệu lực cần được xác nhận riêng trước khi tăng tốc.
 - Web đọc báo cáo độ phủ OHLC từ tệp ops; ngày OHLC và `fetched_at` của từng mã trong bảng lịch sử phản ánh dữ liệu thực sự đã lưu.
 - Quote và trade được lưu trong database chính và kho SQLite theo ngày. Các biểu đồ đọc dữ liệu đã chuẩn hóa trong database chính.
 - Khi database không có bar cho một mã/phút, điều đó không tự động có nghĩa là lỗi ghi: nguồn có thể không gửi cập nhật cho mã đó trong phút ấy.
@@ -235,4 +235,5 @@ Streamlit tại cổng 8501 là giao diện duy nhất dành cho người dùng.
 Các trang Streamlit gồm tổng quan, danh mục cục bộ, chi tiết mã, xếp hạng, lịch sử cảnh báo và trạng thái/chất lượng dữ liệu. Những phép tính nặng chỉ tải khi người dùng mở hoặc yêu cầu trang tương ứng. Trong phiên, phần biểu đồ được làm mới định kỳ và cache ngắn; ngoài phiên, giao diện đọc lịch sử đã lưu với cache dài hơn. Nút làm mới chủ động xóa cache.
 
 Tắt Streamlit không dừng FastAPI hay collector. Backend và database không bị thay thế; Streamlit đọc/ghi hồ sơ người dùng qua API hiện có và không tự ghi vào SQLite.
+
 

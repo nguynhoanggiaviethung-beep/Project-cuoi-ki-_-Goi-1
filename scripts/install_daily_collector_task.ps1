@@ -2,10 +2,12 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $Runner = Join-Path $PSScriptRoot "ssi_supervisor.py"
 $OhlcRunner = Join-Path $PSScriptRoot "daily_ohlc_worker.py"
+$CatchupRunner = Join-Path $PSScriptRoot "ohlc_catchup_worker.py"
 $Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $EnvFile = Join-Path $ProjectRoot ".env"
 $TaskName = "Stock Liquidity Intelligence - SSI Collector"
 $OhlcTaskName = "Stock Liquidity Intelligence - SSI Daily OHLC"
+$CatchupTaskName = "Stock Liquidity Intelligence - SSI OHLC Catch-up"
 $PowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $Account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 
@@ -44,7 +46,23 @@ $OhlcSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun `
 Register-ScheduledTask -TaskName $OhlcTaskName -Action $OhlcAction -Trigger $OhlcTriggers `
     -Settings $OhlcSettings -Principal $Principal -Description `
     "Đồng bộ OHLC ngày SSI sau 15:10; chỉ ghi sau khi collector dừng sạch và hàng đợi/spool rỗng." -Force | Out-Null
-Write-Output "Đã đăng ký tác vụ '$TaskName' và '$OhlcTaskName' cho tài khoản hiện tại."
+Write-Output "Đã đăng ký collector, OHLC sau phiên và OHLC catch-up cho tài khoản hiện tại."
 Write-Output "Tác vụ chạy 08:55 thứ Hai–thứ Sáu; supervisor dừng sau 15:05 khi worker đã xả hoặc spool hóa batch còn lại."
 Write-Output "Tác vụ OHLC bắt đầu 15:10; có khóa chống chạy trùng nếu supervisor đã khởi chạy worker này."
+$CatchupAction = New-ScheduledTaskAction -Execute $Python `
+    -Argument ("-u `"{0}`"" -f $CatchupRunner) `
+    -WorkingDirectory $ProjectRoot
+$CatchupTriggers = @(
+    (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At "2:00AM"),
+    (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At "3:30PM")
+)
+$CatchupSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 2 `
+    -RestartInterval (New-TimeSpan -Minutes 10) -ExecutionTimeLimit ([TimeSpan]::FromHours(4)) `
+    -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $CatchupTaskName -Action $CatchupAction -Trigger $CatchupTriggers `
+    -Settings $CatchupSettings -Principal $Principal -Description `
+    "Bù OHLC các phiên gần nhất trước giờ giao dịch; chỉ chạy khi collector dừng và spool rỗng." -Force | Out-Null
+Write-Output "Tác vụ OHLC catch-up chạy lúc 02:00 để dashboard có OHLC phiên gần nhất trước phiên mới."
 Write-Output "Tác vụ không lưu giá trị khóa trong Task Scheduler; worker đọc .env tại project."
+
