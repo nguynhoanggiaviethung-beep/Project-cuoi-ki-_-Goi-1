@@ -36,9 +36,19 @@ def write_collector_heartbeat(run_id, process_id, state):
         minute_key = (str(run_id), now.strftime("%Y%m%d-%H%M"))
         if minute_key != _LAST_HEARTBEAT_MINUTE:
             history_path = OPS_DIR / f"collector-heartbeat-{now:%Y%m%d}.jsonl"
+            metric_keys = (
+                "messages_received", "rows_valid", "rows_invalid", "queue_dropped", "queue_depth",
+                "trade_messages_received", "trade_messages_saved", "trade_messages_dropped", "trade_queue_depth",
+                "quote_received_per_second", "quote_persisted_per_second",
+                "trade_received_per_second", "trade_persisted_per_second",
+                "spool_write_errors", "spool_write_latency_ms_p95", "quote_db_write_latency_ms_p95",
+                "trade_db_write_latency_ms_p95", "spool_size_bytes", "last_persisted_at",
+                "last_trade_persisted_at", "drain_status", "drain_complete",
+            )
+            history_row = {"run_id": run_id, "heartbeat_at": payload["heartbeat_at"]}
+            history_row.update({key: state.get(key) for key in metric_keys})
             with history_path.open("a", encoding="utf-8") as history:
-                history.write(json.dumps({"run_id": run_id, "heartbeat_at": payload["heartbeat_at"]},
-                                         separators=(",", ":")) + "\n")
+                history.write(json.dumps(history_row, ensure_ascii=False, separators=(",", ":")) + "\n")
                 history.flush()
                 os.fsync(history.fileno())
             _LAST_HEARTBEAT_MINUTE = minute_key

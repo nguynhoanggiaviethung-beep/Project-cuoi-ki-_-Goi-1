@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from src.sli import config, database
 from src.sli.api import _derive_pipeline_state
@@ -128,7 +129,13 @@ class BackendCoreTests(unittest.TestCase):
         payload = {"data": [{"symbol": "abc", "dateString": "2026-11-02", "tradingTime": "09:25:00",
                              "bidPrice1": "99000", "bidVol1": 100,
                              "askPrice1": "99100", "askVol1": 120}]}
-        mapped = map_message(payload)
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 11, 2, 9, 25, tzinfo=tz)
+
+        with patch("src.sli.analytics.datetime", FrozenDateTime):
+            mapped = map_message(payload)
         self.assertEqual(len(mapped), 1)
         self.assertEqual(mapped[0]["symbol"], "ABC")
         self.assertTrue(mapped[0]["source_ts_vn"].endswith("+07:00"))
@@ -338,16 +345,16 @@ class BackendCoreTests(unittest.TestCase):
                              spread_bps,spread_ticks,bid_depth_qty,ask_depth_qty,total_depth_value,
                              queue_imbalance,n_snapshots,coverage_status)
                             VALUES ('live','ABC',?,'2026-11-02','HOSE','CONTINUOUS_AM','OPEN',
-                                    10,1,1000,1000,200000000,0,5,'ok')""",
-                                   (f"2026-11-02T09:{20+index:02d}:00+07:00",))
+                                    10,1,1000,1000,200000000,?,5,'ok')""",
+                                   (f"2026-11-02T09:{20+index:02d}:00+07:00", 0.1 + 0.1 * index))
                     observation = {
                         "symbol": "ABC", "market": "HOSE", "session_phase": "CONTINUOUS_AM",
                         "received_at_utc": "2026-11-03T02:20:00+00:00",
                         "received_at_vn": "2026-11-03T09:20:00+07:00",
                         "raw_payload": {"snapshot": "high-spread-low-depth"}, "validation_status": "valid", "flags": [],
-                        "bid_price_1": 99_000, "bid_volume_1": 100,
-                        "bid_price_2": 98_900, "bid_volume_2": 100,
-                        "bid_price_3": 98_800, "bid_volume_3": 100,
+                        "bid_price_1": 99_000, "bid_volume_1": 400,
+                        "bid_price_2": 98_900, "bid_volume_2": 400,
+                        "bid_price_3": 98_800, "bid_volume_3": 400,
                         "ask_price_1": 100_000, "ask_volume_1": 100,
                         "ask_price_2": 100_100, "ask_volume_2": 100,
                         "ask_price_3": 100_200, "ask_volume_3": 100,
@@ -357,6 +364,7 @@ class BackendCoreTests(unittest.TestCase):
                 self.assertIn("spread_widening", types)
                 self.assertIn("depth_drop", types)
                 self.assertIn("combined_liquidity_stress", types)
+                self.assertIn("strong_queue_imbalance", types)
             finally:
                 config.DB_PATH = original_path
                 config.BASELINE_MIN_BARS = original_min

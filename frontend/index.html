@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#008A45">
   <title>Stock Liquidity Intelligence</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=71">
+  <link rel="stylesheet" href="/assets/styles.css?v=81">
 </head>
 <body>
   <div id="onboarding" class="onboarding hidden" hidden>
@@ -65,7 +65,6 @@
       <button data-route="watchlist" class="nav-item">Danh mục của tôi</button>
       <button data-route="detail" class="nav-item">Chi tiết cổ phiếu</button>
       <button data-route="rankings" class="nav-item">Xếp hạng</button>
-      <button data-route="alerts" class="nav-item">Cảnh báo</button>
       <button data-route="methodology" class="nav-item">Dữ liệu & phương pháp</button>
       <details class="nav-secondary"><summary>Khác</summary><div><button data-route="guide" class="nav-item">Hướng dẫn</button><button data-route="intro" class="nav-item">Giới thiệu</button></div></details>
     </nav>
@@ -169,7 +168,7 @@
           <article class="panel panel-wide"><div class="panel-heading"><div><h2>Chênh lệch giá (spread) theo thời gian</h2><p>Ảnh chụp dữ liệu (snapshot) được lưu trong cơ sở dữ liệu</p></div></div><div id="detail-spread-chart" class="chart-box"></div></article>
           <article class="panel detail-book-panel"><div class="panel-heading"><div><h2>Sổ lệnh gần nhất</h2><p id="book-time">Chưa có dữ liệu</p></div><span id="book-validity" class="chip">—</span></div><div id="orderbook"></div></article>
           <article class="panel detail-depth-panel"><div class="panel-heading"><div><h2>Độ sâu theo thời gian</h2><p>Giá trị sổ lệnh ba mức giá đầu của mã đang chọn</p></div></div><div id="detail-depth-chart" class="chart-box chart-short"></div><div class="legend"><span><i class="legend-bid"></i>Bên mua (bid)</span><span><i class="legend-ask"></i>Bên bán (ask)</span></div><p class="analysis-note">Lịch sử độ sâu hữu ích để theo dõi lượng chờ mua/bán, nhưng chỉ có khi SSI quote đã được lưu trong bars. OHLC ngày không chứa sổ lệnh nên không thể dùng để dựng đường độ sâu.</p></article>
-          <article class="panel panel-wide"><div class="panel-heading"><div><h2>Cảnh báo đang hoạt động</h2><p>Cảnh báo của mã đang chọn tại cùng mốc dữ liệu</p></div><a class="text-link" href="#alerts" data-route="alerts">Mở trang Cảnh báo →</a></div><div id="detail-alerts" class="empty-state">Đang tải cảnh báo…</div></article>
+          <article class="panel panel-wide"><div class="panel-heading"><div><h2>Cảnh báo đang hoạt động</h2><p>Cảnh báo của mã đang chọn tại cùng mốc dữ liệu</p></div></div><div id="detail-alerts" class="empty-state">Đang tải cảnh báo…</div></article>
           <details class="panel panel-wide detail-history"><summary><span><b>Lịch sử giá giao dịch</b><small>OHLC ngày từ SSI · khối lượng khớp theo ngày</small></span><span id="detail-history-summary">Mở để xem</span></summary><div id="detail-history-table" class="table-wrap"></div></details>
         </div>
       </section>
@@ -194,17 +193,6 @@
           <div class="ranking-pagination"><button id="ranking-more" class="button button-secondary" type="button">Xem thêm 25</button><span id="ranking-count"></span><span id="ranking-updated" role="status">Đang tải…</span></div>
           <div id="ranking-live-note" class="ranking-note" role="note">Dữ liệu tính từ bar một phút hợp lệ; thời gian nghỉ trưa và ATO/ATC không được đưa vào.</div>
         </article>
-      </section>
-
-      <section id="view-alerts" class="view hidden">
-        <div class="page-heading"><div><p class="eyebrow">GIÁM SÁT THAY ĐỔI</p><h1>Cảnh báo</h1><p>Các cảnh báo được so với mốc tham chiếu lịch sử (baseline) của từng mã khi đủ số quan sát.</p></div></div>
-        <form id="alert-symbol-filter" class="alert-symbol-filter">
-          <label for="alert-symbol-search">Lọc cảnh báo theo mã cổ phiếu</label>
-          <div><input id="alert-symbol-search" type="search" list="alert-symbol-options" placeholder="Nhập mã, ví dụ FPT" autocomplete="off"><datalist id="alert-symbol-options"></datalist><button class="button button-primary" type="submit">Tìm cảnh báo</button><button class="button button-secondary" type="button" id="alert-symbol-clear">Tất cả mã</button></div>
-          <small>Để trống ô tìm kiếm để xem cảnh báo toàn bộ thị trường.</small>
-        </form>
-        <div id="alert-summary" class="notice"><span class="notice-icon">i</span><span>Đang tải cảnh báo…</span></div>
-        <article class="panel"><div class="panel-heading"><div><h2>Lịch sử cảnh báo</h2><p>Chỉ số (metric), ngưỡng tham chiếu và lý do phát cảnh báo</p></div></div><div id="alerts-table"></div></article>
       </section>
 
       <section id="view-methodology" class="view hidden">
@@ -261,11 +249,11 @@
   <div id="sli-initial-loader" class="sli-page-loading is-visible" role="status" aria-live="polite">
     <div class="sli-page-loading-card"><div class="sli-loader-mark" aria-hidden="true"><i></i><i></i><i></i></div><strong>Đang tải dữ liệu</strong><span>Đang mở dữ liệu chính; các biểu đồ khác sẽ tải tiếp…</span></div>
   </div>
-  <script src="/assets/interactions.js?v=5" defer></script>
+  <script src="/assets/interactions.js?v=7" defer></script>
   <script src="/assets/product-tour.js?v=1" defer></script>
-  <script src="/assets/app.js?v=55" defer></script>
-  <script src="/assets/enhancements.js?v=149" defer></script>
-  <script src="/assets/watchlist.js?v=10" defer></script>
+  <script src="/assets/app.js?v=62" defer></script>
+  <script src="/assets/enhancements.js?v=166" defer></script>
+  <script src="/assets/watchlist.js?v=13" defer></script>
 </body>
 </html>
 

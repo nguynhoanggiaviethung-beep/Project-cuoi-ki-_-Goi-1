@@ -30,6 +30,14 @@ def main() -> int:
     delay = 0.25
     try:
         while True:
+            # Raw quote/trade writes have priority. Bar materialization waits
+            # while the durable live-ingest journal contains pending rows.
+            raw_backlog = spool.depth("quote") + spool.depth("trade")
+            if raw_backlog:
+                if stop.is_set():
+                    break
+                stop.wait(0.1)
+                continue
             rows = spool.peek("bar", 100)
             if not rows:
                 if stop.is_set():

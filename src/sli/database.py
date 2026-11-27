@@ -65,6 +65,13 @@ def start_collector_run(worker_id=None, process_id=None):
     with connect() as db:
         cursor = db.execute("INSERT INTO collector_run_details(started_at,status,worker_id,process_id,heartbeat_at) VALUES (?, 'connecting',?,?,?)",
                             (now, worker_id, process_id, now))
+        # Mark coverage only when the collector starts. The API will use the
+        # aggregate for a session only if this timestamp precedes continuous trading.
+        db.execute("""INSERT INTO trade_aggregate_sessions(source,session_date,active_from)
+            VALUES ('ssi',?,?)
+            ON CONFLICT(source,session_date) DO UPDATE SET
+                active_from=MIN(trade_aggregate_sessions.active_from,excluded.active_from)""",
+            (now[:10], now))
         return cursor.lastrowid
 
 
@@ -172,6 +179,13 @@ def fetch_bars(source, symbol=None, limit=1000, start_at=None, end_at=None, buck
     return [dict(row) for row in reversed(rows)]
 
 
+def fetch_alert_evaluation_state(source, symbol):
+    with connect() as db:
+        row = db.execute("SELECT last_evaluated_minute,updated_at FROM alert_evaluation_state WHERE source=? AND symbol=?",
+                         (source, str(symbol).upper())).fetchone()
+    return dict(row) if row else None
+
+
 def is_session_open(session_date, market, db=None):
     owns = db is None
     db = db or connect()
@@ -265,12 +279,31 @@ def previous_bar_session(source, session_date):
     return row[0] if row and row[0] else None
 
 
+def previous_trading_session_date(session_date, market="HOSE"):
+    """Return the immediately preceding open session from the market calendar.
+
+    Do not skip an open session merely because bars for it are missing: callers
+    can then report the data gap instead of silently comparing against an older day.
+    """
+    try:
+        candidate=datetime.fromisoformat(str(session_date)[:10]).date()
+    except ValueError:
+        return None
+    with connect() as db:
+        for _ in range(370):
+            candidate -= timedelta(days=1)
+            day=candidate.isoformat()
+            if is_session_open(day,market,db):
+                return day
+    return None
+
+
 def fetch_bars_window_by_symbol(source, start_at, end_before, max_minutes=390):
     """Fetch completed minute bars for the same wall-clock window across symbols."""
     if max_minutes is None:
         return _fetch_bars_range_cached(source, start_at, end_before, int(time.monotonic() // 5))
     max_minutes=max(1,min(int(max_minutes),390))
-    # The window is minute-bounded; stream in the covering minute/symbol index
+    # The window is minute-bounded; scan in the covering minute/symbol index
     # order and trim per symbol in Python. This avoids a full ROW_NUMBER sort
     # over hundreds of thousands of rows on each ranking refresh.
     sql="""SELECT symbol,minute_vn,session_phase,baseline_bucket,spread_bps,spread_ticks,
@@ -282,6 +315,38 @@ def fetch_bars_window_by_symbol(source, start_at, end_before, max_minutes=390):
     for symbol,points in grouped.items():
         if len(points)>max_minutes:grouped[symbol]=points[-max_minutes:]
     return grouped
+
+
+def fetch_liquidity_map_bars(source, start_at, end_before, max_minutes=None):
+    """Read only the bar fields required by the liquidity map."""
+    if max_minutes is None:
+        return _fetch_liquidity_map_range_cached(source,start_at,end_before,
+                                                 int(time.monotonic()//5))
+    max_minutes=max(1,min(int(max_minutes),390))
+    sql="""SELECT symbol,minute_vn,spread_bps,spread_ticks,total_depth_value,n_snapshots
+        FROM bars_1m WHERE source=? AND minute_vn>=? AND minute_vn<?
+        ORDER BY minute_vn,symbol"""
+    with connect() as db:rows=db.execute(sql,(source,start_at,end_before)).fetchall()
+    return _group_liquidity_map_bars(rows,max_minutes)
+
+
+def _group_liquidity_map_bars(rows,max_minutes=None):
+    grouped={}
+    for row in rows:grouped.setdefault(row["symbol"],[]).append(dict(row))
+    if max_minutes is not None:
+        for symbol,points in grouped.items():
+            if len(points)>max_minutes:grouped[symbol]=points[-max_minutes:]
+    return grouped
+
+
+@lru_cache(maxsize=8)
+def _fetch_liquidity_map_range_cached(source,start_at,end_before,_five_second_bucket):
+    """Cache explicitly requested history using a narrow projection."""
+    sql="""SELECT symbol,minute_vn,spread_bps,spread_ticks,total_depth_value,n_snapshots
+        FROM bars_1m WHERE source=? AND minute_vn>=? AND minute_vn<?
+        ORDER BY minute_vn,symbol"""
+    with connect() as db:rows=db.execute(sql,(source,start_at,end_before)).fetchall()
+    return _group_liquidity_map_bars(rows)
 
 
 def aggregate_historical_bar_profile(source, start_at, end_before, symbol=None):
@@ -400,7 +465,7 @@ def _aggregate_historical_bar_profile_cached(source, start_at, end_before, symbo
 def _fetch_bars_range_cached(source, start_at, end_before, _five_second_bucket):
     """Cache full historical bar ranges briefly; active session bars refresh every five seconds."""
     sql="""SELECT * FROM bars_1m WHERE source=? AND minute_vn>=? AND minute_vn<?
-      ORDER BY symbol,minute_vn"""
+      ORDER BY minute_vn,symbol"""
     args=(source,start_at,end_before)
     with connect() as db:rows=db.execute(sql,args).fetchall()
     grouped={}
@@ -443,6 +508,21 @@ def fetch_latest_quote_details(source, symbols):
 def latest_bar_minute(source):
     with connect() as db:
         row=db.execute("SELECT MAX(minute_vn) FROM bars_1m WHERE source=?",(source,)).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def latest_bar_minute_for_session(source,session_date):
+    """Return the last stored minute for one session using the minute index."""
+    try:
+        day=datetime.fromisoformat(str(session_date)[:10]).date()
+    except ValueError:
+        return None
+    start=datetime.combine(day,datetime.min.time(),tzinfo=config.TIMEZONE)
+    end=start+timedelta(days=1)
+    with connect() as db:
+        row=db.execute("""SELECT MAX(minute_vn) FROM bars_1m
+            WHERE source=? AND minute_vn>=? AND minute_vn<?""",
+            (source,start.isoformat(timespec="minutes"),end.isoformat(timespec="minutes"))).fetchone()
     return row[0] if row and row[0] else None
 
 
@@ -662,6 +742,10 @@ def initialize():
         );
         CREATE INDEX IF NOT EXISTS ix_alerts_symbol_time
             ON alerts(source, symbol, triggered_at);
+        CREATE TABLE IF NOT EXISTS alert_evaluation_state (
+            source TEXT NOT NULL, symbol TEXT NOT NULL, last_evaluated_minute TEXT NOT NULL,
+            updated_at TEXT NOT NULL, PRIMARY KEY(source,symbol)
+        );
         CREATE TABLE IF NOT EXISTS collector_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL,
             ended_at TEXT, status TEXT NOT NULL, messages_received INTEGER NOT NULL DEFAULT 0,
@@ -714,6 +798,17 @@ def initialize():
             ON trade_ticks(source,symbol,received_at_vn);
         CREATE INDEX IF NOT EXISTS ix_trade_ticks_time
             ON trade_ticks(source,received_at_vn);
+        CREATE TABLE IF NOT EXISTS trade_minute_symbol_agg (
+            source TEXT NOT NULL, symbol TEXT NOT NULL, minute_vn TEXT NOT NULL,
+            traded_value REAL NOT NULL DEFAULT 0, trade_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(source,symbol,minute_vn)
+        );
+        CREATE INDEX IF NOT EXISTS ix_trade_minute_agg_minute
+            ON trade_minute_symbol_agg(source,minute_vn,symbol);
+        CREATE TABLE IF NOT EXISTS trade_aggregate_sessions (
+            source TEXT NOT NULL, session_date TEXT NOT NULL, active_from TEXT NOT NULL,
+            PRIMARY KEY(source,session_date)
+        );
         CREATE TABLE IF NOT EXISTS securities_catalog (
             source TEXT NOT NULL DEFAULT 'ssi', symbol TEXT NOT NULL,
             board TEXT, name_vi TEXT, name_en TEXT, stock_type TEXT,
@@ -929,6 +1024,15 @@ def migrate_inv_c_positions():
         )""")
         db.execute("CREATE INDEX IF NOT EXISTS ix_portfolio_positions_symbol ON portfolio_positions(symbol)")
     return not bool(existed)
+
+
+def migrate_alert_evaluation_state():
+    """Create the small alert freshness watermark without touching large data tables."""
+    with connect(timeout=30) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS alert_evaluation_state (
+            source TEXT NOT NULL, symbol TEXT NOT NULL, last_evaluated_minute TEXT NOT NULL,
+            updated_at TEXT NOT NULL, PRIMARY KEY(source,symbol)
+        )""")
 
 
 def get_local_settings():
@@ -1235,6 +1339,11 @@ def _refresh_bar(db, observation, source, metrics, observation_id, evaluate_aler
                      (source, observation["symbol"], minute)).fetchone()
     if evaluate_alerts:
         _evaluate_bar_alerts(db, bar, observation_id)
+        evaluated_at = datetime.now(config.TIMEZONE).isoformat(timespec="seconds")
+        db.execute("""INSERT INTO alert_evaluation_state(source,symbol,last_evaluated_minute,updated_at)
+            VALUES(?,?,?,?) ON CONFLICT(source,symbol) DO UPDATE SET
+            last_evaluated_minute=MAX(alert_evaluation_state.last_evaluated_minute,excluded.last_evaluated_minute),
+            updated_at=excluded.updated_at""", (source, observation["symbol"], minute, evaluated_at))
 
 
 def _baseline_bars(db, bar):
@@ -1270,15 +1379,17 @@ def _evaluate_bar_alerts(db, bar, observation_id):
         return
     spread_values = [r["spread_bps"] for r in baseline if r["spread_bps"] is not None]
     depth_values = [r["total_depth_value"] for r in baseline if r["total_depth_value"] is not None]
+    imbalance_values = [abs(r["queue_imbalance"]) for r in baseline if r["queue_imbalance"] is not None]
     spread_limit = quantile(spread_values, config.SPREAD_PERCENTILE)
     depth_limit = quantile(depth_values, config.DEPTH_PERCENTILE)
+    imbalance_limit = quantile(imbalance_values, config.ALERT_IMBALANCE_PERCENTILE)
     k = max(1, config.ALERT_CONSECUTIVE_BARS)
     recent = db.execute("SELECT * FROM bars_1m WHERE source=? AND symbol=? AND baseline_bucket=? AND minute_vn<=? ORDER BY minute_vn DESC LIMIT ?",
                         (bar["source"], bar["symbol"], bar["baseline_bucket"], bar["minute_vn"], k)).fetchall()
     recent = list(reversed(recent))
     spread_hit = spread_limit is not None and len(recent) == k and all(r["spread_bps"] is not None and r["spread_bps"] >= spread_limit for r in recent)
     depth_hit = depth_limit is not None and len(recent) == k and all(r["total_depth_value"] is not None and r["total_depth_value"] <= depth_limit for r in recent)
-    imb_hit = len(recent) == k and all(r["queue_imbalance"] is not None and abs(r["queue_imbalance"]) >= config.IMBALANCE_THRESHOLD for r in recent)
+    imb_hit = imbalance_limit is not None and imbalance_limit > 0 and len(recent) == k and all(r["queue_imbalance"] is not None and abs(r["queue_imbalance"]) >= imbalance_limit for r in recent)
     triggers = []
     if spread_hit:
         triggers.append(("spread_widening", "medium", bar["spread_bps"], spread_limit, "Spread bar chạm hoặc vượt P90 baseline cùng mã/sàn/pha trong ba bar hợp lệ liên tiếp."))
@@ -1287,7 +1398,7 @@ def _evaluate_bar_alerts(db, bar, observation_id):
     if spread_hit and depth_hit:
         triggers.append(("combined_liquidity_stress", "high", None, None, "Spread rộng và độ sâu mỏng đồng thời."))
     if imb_hit:
-        triggers.append(("strong_queue_imbalance", "medium", bar["queue_imbalance"], config.IMBALANCE_THRESHOLD, "Queue imbalance nghiêng mạnh liên tiếp; không phải dự báo giá."))
+        triggers.append(("strong_queue_imbalance", "medium", bar["queue_imbalance"], imbalance_limit, f"Mất cân bằng khối lượng chờ tuyệt đối đạt P{config.ALERT_IMBALANCE_PERCENTILE:g} baseline của cùng mã/sàn/pha trong {k} bar liên tiếp; không phải dự báo giá."))
     now = datetime.fromisoformat(bar["minute_vn"])
     cooldown_since = (now - timedelta(minutes=config.ALERT_COOLDOWN_MIN)).isoformat(timespec="minutes")
     for alert_type, severity, value, threshold, explanation in triggers:
@@ -1304,7 +1415,7 @@ def _evaluate_bar_alerts(db, bar, observation_id):
         safe = {
             "spread_widening": spread_limit is not None and all(r["spread_bps"] is not None and r["spread_bps"] <= spread_limit for r in recent),
             "depth_drop": depth_limit is not None and all(r["total_depth_value"] is not None and r["total_depth_value"] >= depth_limit for r in recent),
-            "strong_queue_imbalance": all(r["queue_imbalance"] is not None and abs(r["queue_imbalance"]) < config.IMBALANCE_THRESHOLD for r in recent),
+            "strong_queue_imbalance": imbalance_limit is not None and all(r["queue_imbalance"] is not None and abs(r["queue_imbalance"]) < imbalance_limit for r in recent),
         }
         safe["combined_liquidity_stress"] = safe["spread_widening"] and safe["depth_drop"]
         for alert_type, is_safe in safe.items():
@@ -1566,35 +1677,52 @@ def fetch_watchlist_daily_activity(symbols, as_of, source="ssi", in_session=Fals
     clock=as_of if isinstance(as_of,datetime) else datetime.fromisoformat(str(as_of).replace("Z","+00:00"))
     day=clock.date().isoformat(); minute=clock.strftime("%H:%M")
     placeholders=",".join("?" for _ in clean)
-    history_sql=f"""SELECT symbol,replace(trading_date,'/','-') AS day,value
+    history_sql=f"""WITH ranked AS (
+        SELECT symbol,replace(trading_date,'/','-') AS day,value,
+          ROW_NUMBER() OVER(PARTITION BY symbol ORDER BY replace(trading_date,'/','-') DESC) AS rn
         FROM historical_prices WHERE source=? AND timeframe='1d' AND symbol IN ({placeholders})
           AND replace(trading_date,'/','-')<=? AND value IS NOT NULL
-        ORDER BY symbol,day DESC"""
+        ) SELECT symbol,day,value FROM ranked WHERE rn<=21 ORDER BY symbol,day DESC"""
     args=[source,*clean,day]
     with connect(timeout=10) as db:
         historical=db.execute(history_sql,args).fetchall()
     history_by_symbol={symbol:[] for symbol in clean}
     for row in historical:history_by_symbol.setdefault(row["symbol"],[]).append(dict(row))
     # Only the in-session calculation needs trade ticks. Outside the session,
-    # use the same saved daily OHLC inputs without scanning ticks. During the
-    # session, query each symbol through the (source,symbol,time) index in
-    # parallel; this keeps the original 50-calendar-day trade reference set
-    # and aggregation unchanged while avoiding a broad multi-symbol scan.
+    # use the same saved daily OHLC inputs without scanning ticks. For sessions
+    # known to be fully covered by the minute aggregate, read the incremental
+    # summary; fall back to raw trades for uncovered sessions so the historical
+    # reference window and its values remain unchanged.
     trades=[]
     if in_session:
-        from concurrent.futures import ThreadPoolExecutor
         trade_start=(clock.date()-timedelta(days=50)).isoformat()+"T00:00:00"
         trade_end=clock.isoformat(timespec="seconds")
-        trade_sql="""SELECT symbol,substr(received_at_vn,1,10) AS day,substr(received_at_vn,12,5) AS minute,
+        trade_start_day=(clock.date()-timedelta(days=50)).isoformat()
+        with connect(timeout=10) as db:
+            coverage=db.execute("""SELECT session_date,active_from FROM trade_aggregate_sessions
+                WHERE source=? AND session_date>=? AND session_date<=?""",(source,trade_start_day,day)).fetchall()
+            covered=sorted(str(row["session_date"]) for row in coverage
+                           if str(row["active_from"] or "")<=f'{row["session_date"]}T09:15:00')
+            if covered:
+                marks=",".join("?" for _ in covered)
+                trades.extend(db.execute(f"""SELECT symbol,substr(minute_vn,1,10) AS day,
+                    substr(minute_vn,12,5) AS minute,SUM(traded_value) AS value
+                    FROM trade_minute_symbol_agg
+                    WHERE source=? AND symbol IN ({placeholders}) AND minute_vn>=? AND minute_vn<=?
+                      AND substr(minute_vn,1,10) IN ({marks})
+                    GROUP BY symbol,day,minute ORDER BY symbol,day,minute""",
+                    (source,*clean,trade_start,trade_end,*covered)).fetchall())
+            uncovered=[(clock.date()-timedelta(days=50)+timedelta(days=offset)).isoformat()
+                       for offset in range(51) if (clock.date()-timedelta(days=50)+timedelta(days=offset)).isoformat() not in set(covered)]
+            if uncovered:
+                marks=",".join("?" for _ in uncovered)
+                trade_sql=f"""SELECT symbol,substr(received_at_vn,1,10) AS day,substr(received_at_vn,12,5) AS minute,
             SUM(price*quantity) AS value FROM trade_ticks
-            WHERE source=? AND symbol=? AND validation_status='valid'
+            WHERE source=? AND symbol IN ({placeholders}) AND validation_status='valid'
               AND received_at_vn>=? AND received_at_vn<=?
+              AND substr(received_at_vn,1,10) IN ({marks})
             GROUP BY symbol,day,minute ORDER BY symbol,day,minute"""
-        def read_symbol_trades(symbol):
-            with connect(timeout=10) as db:
-                return db.execute(trade_sql,(source,symbol,trade_start,trade_end)).fetchall()
-        with ThreadPoolExecutor(max_workers=min(4,len(clean)) or 1) as pool:
-            for rows in pool.map(read_symbol_trades,clean):trades.extend(rows)
+                trades.extend(db.execute(trade_sql,(source,*clean,trade_start,trade_end,*uncovered)).fetchall())
     trade_by_symbol={symbol:{} for symbol in clean}
     for row in trades:
         by_day=trade_by_symbol.setdefault(row["symbol"],{}).setdefault(row["day"],{})
@@ -1649,7 +1777,9 @@ def list_symbols(source):
 
 def fetch_alerts(source, limit=100, offset=0, symbol=None):
     ticker = str(symbol or "").strip().upper()
-    page_size = max(1, min(int(limit), 500))
+    # The alerts API may request one extra row to detect another page without
+    # running a full-table COUNT(*).
+    page_size = max(1, min(int(limit), 501))
     page_offset = max(0, int(offset))
     with connect() as db:
         if ticker:
@@ -1816,7 +1946,7 @@ def insert_observation_batch(observations, source="ssi", evaluate_alerts=True, r
     # long batches held SQLite's single-writer lock and delayed heartbeats and
     # other writes. Small commits preserve the same rows and calculations while
     # allowing other short writes to make progress between chunks.
-    chunk_size = 200
+    chunk_size = max(200, min(2000, int(__import__("os").getenv("SSI_QUOTE_WRITE_BATCH_SIZE", "1000"))))
     deferred_bar_jobs={}
     for offset in range(0, len(observations), chunk_size):
         refresh_groups={}
@@ -1888,6 +2018,7 @@ def refresh_observation_bar_batch(jobs, source="ssi", evaluate_alerts=True):
 def insert_trade_batch(trades, source="ssi"):
     counts={"inserted":0,"duplicate":0,"invalid":0,"last_persisted_at":None}
     if not trades:return counts
+    minute_totals={}
     with connect() as db:
         for trade in trades:
             symbol=str(trade.get("symbol") or "").strip().upper()
@@ -1912,8 +2043,23 @@ def insert_trade_batch(trades, source="ssi"):
             if cursor.rowcount:
                 counts["inserted"]+=1
                 counts["last_persisted_at"]=trade["received_at_utc"]
+                if trade.get("validation_status","valid")=="valid":
+                    minute=str(trade.get("received_at_vn") or "")[:16]
+                    if len(minute)==16 and minute[10]=="T":
+                        key=(source,symbol,minute)
+                        total=minute_totals.setdefault(key,[0.0,0])
+                        total[0]+=float(price)*float(quantity)
+                        total[1]+=1
             else:
                 counts["duplicate"]+=1
+        if minute_totals:
+            db.executemany("""INSERT INTO trade_minute_symbol_agg
+                (source,symbol,minute_vn,traded_value,trade_count) VALUES (?,?,?,?,?)
+                ON CONFLICT(source,symbol,minute_vn) DO UPDATE SET
+                    traded_value=trade_minute_symbol_agg.traded_value+excluded.traded_value,
+                    trade_count=trade_minute_symbol_agg.trade_count+excluded.trade_count""",
+                [(src,symbol,minute,total,count)
+                 for (src,symbol,minute),(total,count) in minute_totals.items()])
     return counts
 
 
@@ -1962,25 +2108,51 @@ def recent_trade_dates(source="ssi", before_date=None, limit=5):
 
 
 def fetch_trade_value_by_minute(source, board, session_dates):
-    """Aggregate actual SSI trade value by board, session and minute."""
+    """Return exact persisted-trade aggregates, using incremental summaries only
+    for sessions whose collector started before continuous trading.
+    """
     dates=sorted({str(day).replace("/","-")[:10] for day in session_dates if day})
     if not dates:return []
-    start=f"{dates[0]}T00:00:00"
-    end=(datetime.fromisoformat(dates[-1])+timedelta(days=1)).strftime("%Y-%m-%dT00:00:00")
-    placeholders=",".join("?" for _ in dates)
-    sql=f"""SELECT substr(t.received_at_vn,1,10) AS session_date,
-        substr(t.received_at_vn,12,5) AS minute,
-        SUM(t.price*t.quantity) AS traded_value,
-        COUNT(*) AS trade_count
-        FROM trade_ticks t JOIN securities_catalog c
-          ON c.source=t.source AND c.symbol=t.symbol
-        WHERE t.source=? AND upper(c.board)=? AND lower(c.stock_type)='stock'
-          AND t.validation_status='valid' AND t.received_at_vn>=? AND t.received_at_vn<?
-          AND substr(t.received_at_vn,1,10) IN ({placeholders})
-        GROUP BY session_date,minute ORDER BY session_date,minute"""
-    args=[source,str(board).upper(),start,end,*dates]
-    with connect(timeout=10) as db:rows=db.execute(sql,args).fetchall()
-    return [dict(row) for row in rows]
+    rows=[]
+    with connect(timeout=10) as db:
+        placeholders=",".join("?" for _ in dates)
+        coverage=db.execute(f"""SELECT session_date,active_from FROM trade_aggregate_sessions
+            WHERE source=? AND session_date IN ({placeholders})""",(source,*dates)).fetchall()
+        covered={str(row["session_date"]) for row in coverage
+                 if str(row["active_from"])<=f'{row["session_date"]}T09:15:00'}
+        if covered:
+            covered_dates=sorted(covered)
+            covered_marks=",".join("?" for _ in covered_dates)
+            agg_start=f"{covered_dates[0]}T00:00"
+            agg_end=(datetime.fromisoformat(covered_dates[-1])+timedelta(days=1)).strftime("%Y-%m-%dT00:00")
+            agg=db.execute(f"""SELECT substr(a.minute_vn,1,10) AS session_date,
+                substr(a.minute_vn,12,5) AS minute,SUM(a.traded_value) AS traded_value,
+                SUM(a.trade_count) AS trade_count
+                FROM trade_minute_symbol_agg a JOIN securities_catalog c
+                  ON c.source=a.source AND c.symbol=a.symbol
+                WHERE a.source=? AND a.minute_vn>=? AND a.minute_vn<?
+                  AND upper(c.board)=? AND lower(c.stock_type)='stock'
+                  AND substr(a.minute_vn,1,10) IN ({covered_marks})
+                GROUP BY session_date,minute ORDER BY session_date,minute""",
+                (source,agg_start,agg_end,str(board).upper(),*covered_dates)).fetchall()
+            rows.extend(dict(row) for row in agg)
+        fallback=sorted(set(dates)-covered)
+        if fallback:
+            start=f"{fallback[0]}T00:00:00"
+            end=(datetime.fromisoformat(fallback[-1])+timedelta(days=1)).strftime("%Y-%m-%dT00:00:00")
+            fallback_marks=",".join("?" for _ in fallback)
+            sql=f"""SELECT substr(t.received_at_vn,1,10) AS session_date,
+                substr(t.received_at_vn,12,5) AS minute,
+                SUM(t.price*t.quantity) AS traded_value,COUNT(*) AS trade_count
+                FROM trade_ticks t JOIN securities_catalog c
+                  ON c.source=t.source AND c.symbol=t.symbol
+                WHERE t.source=? AND upper(c.board)=? AND lower(c.stock_type)='stock'
+                  AND t.validation_status='valid' AND t.received_at_vn>=? AND t.received_at_vn<?
+                  AND substr(t.received_at_vn,1,10) IN ({fallback_marks})
+                GROUP BY session_date,minute ORDER BY session_date,minute"""
+            args=[source,str(board).upper(),start,end,*fallback]
+            rows.extend(dict(row) for row in db.execute(sql,args).fetchall())
+    return sorted(rows,key=lambda row:(row["session_date"],row["minute"]))
 
 
 def list_catalog_boards(source="ssi"):
@@ -2192,6 +2364,19 @@ def historical_symbols_with_date(trading_date, source="ssi"):
         rows=db.execute("SELECT DISTINCT symbol FROM historical_prices WHERE source=? AND timeframe='1d' AND trading_date=?",
                         (source,day)).fetchall()
     return {row["symbol"] for row in rows}
+
+
+def historical_symbol_updates_for_date(trading_date, source="ssi"):
+    """Return per-symbol OHLC date and fetched timestamp for one session."""
+    day=str(trading_date).replace("-", "/")[:10]
+    with connect(timeout=10) as db:
+        rows=db.execute("""SELECT h.symbol,h.trading_date,h.fetched_at
+            FROM historical_prices h JOIN securities_catalog c
+              ON c.source=h.source AND c.symbol=h.symbol
+            WHERE h.source=? AND h.timeframe='1d' AND h.trading_date=?
+              AND lower(trim(c.stock_type))='stock'
+            ORDER BY h.symbol""",(source,day)).fetchall()
+    return {row["symbol"]:dict(row) for row in rows}
 
 
 def historical_session_coverage(trading_date, source="ssi", board=None):

@@ -1,4 +1,5 @@
 from datetime import datetime
+import importlib
 from pathlib import Path
 import tempfile
 
@@ -6,6 +7,14 @@ import pytest
 
 from src.sli.market_clock import get_market_state
 from src.sli import config, database
+
+
+def test_history_rest_interval_has_conservative_minimum(monkeypatch):
+    with monkeypatch.context() as scoped:
+        scoped.setenv("HISTORY_REST_MIN_INTERVAL_SECONDS", "0")
+        refreshed = importlib.reload(config)
+        assert refreshed.HISTORY_REST_MIN_INTERVAL_SECONDS == 1.0
+    importlib.reload(config)
 
 
 def at(value):

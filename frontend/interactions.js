@@ -167,7 +167,9 @@
     void button.offsetWidth;
     button.classList.add('interaction-pulse');
     setTimeout(() => button.classList.remove('interaction-pulse'), 420);
-    if (button.matches('[data-route], .nav-item')) { actionContext = null; return; }
+    // Switching an in-page chart tab should keep the rest of the dashboard
+    // interactive; the widget itself owns its loading state.
+    if (button.matches('[data-route], .nav-item, [data-overview-saved-tab]')) { actionContext = null; return; }
     actionContext = { button, at: Date.now(), used: false, id: ++actionSequence };
     actionCycle = makeCycle('action');
   }, true);
@@ -181,7 +183,12 @@
     const now = Date.now();
     const actionWindow = actionCycle && now - actionCycle.at < 20000 && (now - actionCycle.at < 1100 || actionCycle.pending > 0 || now - actionCycle.lastActivity < 650) ? actionCycle : null;
     const routeWindow = routeCycle && now - routeCycle.at < 30000 && (!routeCycle.settled || now - routeCycle.lastActivity < 650) ? routeCycle : null;
-    const cycles = isApi ? [actionWindow, routeWindow].filter(Boolean) : [];
+    // Historical map tabs have their own inline loading/error state. A slow
+    // map query must not inherit a still-open page-load cycle and blur the
+    // entire dashboard.
+    const mapWidgetRequest = url.startsWith('/api/liquidity-map')
+      && document.querySelector('[data-overview-saved-tab="map"][aria-selected="true"]');
+    const cycles = isApi && !mapWidgetRequest ? [actionWindow, routeWindow].filter(Boolean) : [];
     cycles.forEach(trackCycle);
     if (context) context.used = true;
     const button = context?.button;

@@ -7,6 +7,7 @@ import time
 from typing import Iterable
 
 from . import config, database
+from .analytics import quantile
 
 _closed_ohlc_lock = threading.Lock()
 _closed_ohlc_cache: dict[tuple, tuple[float, list[dict]]] = {}
@@ -32,12 +33,10 @@ def _fetch_market_ohlc(limit: int, start_date: str | None, end_date: str | None,
         return rows
 
 
-def build_turnover_series(rows: Iterable[dict], metric: str = "value", *,
-                          spike_multiplier: float | None = None) -> dict:
-    """Build causal 20-session statistics; no value is inferred from price/volume."""
+def build_turnover_series(rows: Iterable[dict], metric: str = "value") -> dict:
+    """Build causal turnover statistics; spike cutoffs use only prior completed SSI sessions."""
     if metric not in {"value", "volume"}:
         raise ValueError("metric must be 'value' or 'volume'")
-    factor = config.MARKET_TURNOVER_SPIKE_MULTIPLIER if spike_multiplier is None else float(spike_multiplier)
     raw_key = "total_value" if metric == "value" else "total_volume"
     scale = 1e12 if metric == "value" else 1e6
     unit = "nghìn tỷ đồng" if metric == "value" else "triệu cổ phiếu"
@@ -46,11 +45,17 @@ def build_turnover_series(rows: Iterable[dict], metric: str = "value", *,
         row = dict(source_row)
         raw = row.get(raw_key)
         value = float(raw) / scale if raw is not None else None
-        prior = [item["value"] for item in normalized[-19:] if item["value"] is not None]
-        ma20 = (sum(prior + [value]) / 20) if value is not None and len(prior) == 19 else None
+        prior_values = [item["value"] for item in normalized[-config.MARKET_TURNOVER_SPIKE_BASELINE_SESSIONS:] if item["value"] is not None]
+        ma20_values = prior_values[-19:] + [value] if value is not None and len(prior_values) >= 19 else []
+        ma20 = sum(ma20_values) / 20 if len(ma20_values) == 20 else None
+        spike_threshold = (quantile(prior_values, config.MARKET_TURNOVER_SPIKE_PERCENTILE)
+                           if len(prior_values) >= config.MARKET_TURNOVER_SPIKE_BASELINE_SESSIONS else None)
         normalized.append({**row, "value": value, "ma20": ma20,
                            "ratio_to_ma20_pct": value / ma20 * 100 if value is not None and ma20 else None,
-                           "is_spike": bool(ma20 and value is not None and value >= factor * ma20),
+                           "spike_threshold": spike_threshold,
+                           "spike_baseline_sessions": len(prior_values),
+                           "spike_baseline_required": config.MARKET_TURNOVER_SPIKE_BASELINE_SESSIONS,
+                           "is_spike": (value > spike_threshold) if value is not None and spike_threshold is not None else None,
                            "unit": unit})
 
     usable = [row for row in normalized if row["value"] is not None]
@@ -115,6 +120,9 @@ def get_market_turnover(*, limit: int = 60, metric: str = "value", market_meta: 
         if row["is_partial_coverage"]:
             row["coverage_present"] = pending_coverage["present"]
             row["coverage_expected"] = pending_coverage["expected"]
+        if row["is_incomplete"] or row["is_partial_coverage"]:
+            row["is_spike"] = None
+            row["spike_suppressed_reason"] = "Phiên OHLC chưa hoàn tất hoặc độ phủ chưa đủ; không gắn nhãn đột biến."
     latest = result["latest"]
     as_of_values = [row.get("data_as_of") for row in all_rows if row.get("data_as_of")]
     if meta.get("data_as_of"):

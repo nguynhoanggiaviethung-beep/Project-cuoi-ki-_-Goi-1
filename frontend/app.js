@@ -99,29 +99,40 @@ function fmtDate(value) {
   return escapeHtml(window.formatVnDate(value));
 }
 async function api(path, options = {}) {
-  const response = await fetch(path, { headers: { "Accept": "application/json" }, ...options });
-  if (!response.ok) {
-    let message = "HTTP " + response.status;
-    try { message = (await response.json()).detail || message; } catch (_) {}
-    throw new Error(message);
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(path, { headers: { "Accept": "application/json" }, ...options, signal: controller.signal });
+    if (!response.ok) {
+      let message = "HTTP " + response.status;
+      try { message = (await response.json()).detail || message; } catch (_) {}
+      throw new Error(message);
+    }
+    return await response.json();
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("Máy chủ phản hồi quá chậm (12 giây). Dữ liệu đã tải trước đó vẫn được giữ; hãy thử lại.");
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
-  return response.json();
 }
 window.attachChartTooltip = attachChartTooltip;
 function setRoute(route) {
+  const legacyAlertsRoute = route === "alerts";
+  if (legacyAlertsRoute) route = "detail";
   if (route === "project") route = "intro";
   window.dispatchEvent(new CustomEvent("sli-route-start", { detail: { route } }));
   state.route = route;
   window.sliRoute = route;
   $$(".view").forEach((view) => view.classList.toggle("hidden", view.id !== "view-" + route));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.route === route));
+  if (legacyAlertsRoute) document.querySelector("#detail-tab-history")?.click();
   let pageLoad = Promise.resolve();
   try {
     if (route === "overview") pageLoad = Promise.resolve((window.loadOverview || loadOverview)());
     if (route === "watchlist") pageLoad = Promise.resolve((window.loadWatchlist || (()=>{}))());
     if (route === "detail") pageLoad = Promise.resolve((window.loadDetail || loadDetail)());
     if (route === "rankings") pageLoad = Promise.resolve((window.loadRankings || loadRankings)());
-    if (route === "alerts") pageLoad = Promise.resolve((window.loadAlerts || loadAlerts)());
     if (route === "methodology") pageLoad = Promise.resolve((window.loadMethodology || loadMethodology)());
   } catch (error) { pageLoad = Promise.reject(error); }
   window.dispatchEvent(new CustomEvent("sli-route-loading", { detail: { route, promise: pageLoad } }));
@@ -167,6 +178,7 @@ function feedStateText(data) {
     const latest=data.last_quote_received_at||data.last_persisted_at||data.last_data_at;
     const saved=latest?" Bản ghi SSI gần nhất lúc "+fmtDateTime(latest)+"; dữ liệu đang giữ là dữ liệu đã lưu, không phải báo giá trực tiếp mới.":" Chưa có bản ghi SSI được lưu trong phiên hiện tại.";
     if ((data.meta||data).state === "LUNCH_BREAK" || data.market_phase === "BREAK") return "Thị trường đang nghỉ trưa; WebSocket SSI vẫn kết nối và chờ báo giá khi phiên chiều mở lại."+saved;
+    if (!workerAlive) return "Ngoài giờ thu thập; collector đang dừng theo lịch. "+(data.collector_window_message||"Có thể kết nối lại trong khung giờ giao dịch.")+saved;
     return "Thị trường ngoài giờ giao dịch liên tục; WebSocket SSI vẫn kết nối và chờ báo giá khi phiên mở lại."+saved;
   }
   if (data.feed_state === "awaiting_quote") return "Đã kết nối, đang chờ báo giá đầu tiên";
@@ -184,9 +196,10 @@ function updateConnectionDialog(data = state.status) {
   if (!message || !button) return;
   message.textContent = feedStateText(data);
   const active = data.worker_process_alive === true || ["running", "heartbeat_delayed"].includes(data.worker_status);
+  const outsideWindow = !active && data.collector_window_open === false;
   const feedLagging = ["delayed", "stale", "awaiting_persistence", "persistence_error", "persistence_stale", "degraded", "subscription_partial", "subscription_unverified"].includes(data.feed_state);
-  button.disabled = active;
-  button.textContent = active ? (feedLagging ? "Collector đang chạy" : "Tiến trình đang hoạt động") : "Kết nối dữ liệu";
+  button.disabled = active || outsideWindow;
+  button.textContent = active ? (feedLagging ? "Collector đang chạy" : "Tiến trình đang hoạt động") : outsideWindow ? "Ngoài giờ kết nối" : "Kết nối dữ liệu";
   if (disconnect) disconnect.hidden = !active || feedLagging;
   const headerButton = $("#open-connection-dialog");
   if (headerButton) headerButton.textContent = active ? "Trạng thái dữ liệu" : "Kết nối dữ liệu";
@@ -194,7 +207,9 @@ function updateConnectionDialog(data = state.status) {
   if (title) title.textContent = !active ? "Kết nối SSI FastConnect?" : connectionStatus === "connected"
     ? "SSI đã kết nối" : ["error", "disconnected"].includes(connectionStatus)
       ? "SSI mất kết nối" : "SSI đang kết nối";
-  if (copy) copy.textContent = active
+  if (copy) copy.textContent = outsideWindow
+    ? (data.collector_window_message||"Collector chỉ chạy trong khung giờ giao dịch.")+" Dữ liệu đã lưu vẫn xem được; nút kết nối sẽ mở khi tới giờ."
+    : active
     ? feedLagging
       ? "Collector vẫn chạy. Trạng thái quá hạn ở đây nghĩa là dữ liệu lưu trong SQLite đang chậm; bấm Kết nối sẽ không khởi động lại hoặc tạo worker mới."
       : connectionStatus === "connected"
@@ -270,16 +285,17 @@ async function refreshStatus() {
     window.MarketClock.update(data.meta||data);
     state.source = data.source;
     const live = ["live", "ssi"].includes(data.source);
-    const liveReady = live && data.feed_state === "live" && Boolean(data.last_data_at);
+    const liveReady = live && data.feed_state === "live" && data.realtime_verified === true && Boolean(data.last_data_at);
     const historyReady = live && Number(data.historical_prices_rows || 0) > 0;
     const liveLabel = "SSI FASTCONNECT";
     $("#mode-badge").textContent = live ? ({live:liveLabel+" · LIVE ĐÃ XÁC NHẬN",delayed:liveLabel+" · TRỄ",stale:liveLabel+" · QUÁ HẠN",outside_session:historyReady?liveLabel+" · GIÁ LỊCH SỬ":liveLabel+" · NGOÀI PHIÊN",awaiting_quote:liveLabel+" · ĐANG CHỜ QUOTE",awaiting_persistence:liveLabel+" · ĐANG CHỜ LƯU DB",persistence_error:liveLabel+" · LỖI GHI DB",persistence_stale:liveLabel+" · DB QUÁ HẠN",degraded:liveLabel+" · CÓ RỚT MESSAGE",subscription_pending:liveLabel+" · ĐANG XÁC NHẬN KÊNH",subscription_partial:liveLabel+" · THIẾU KÊNH",subscription_unverified:liveLabel+" · CHƯA XÁC NHẬN KÊNH",connecting:liveLabel+" · ĐANG KẾT NỐI",disconnected:historyReady?liveLabel+" · ĐÃ NGẮT KẾT NỐI":liveLabel+" · CHƯA KẾT NỐI",error:liveLabel+" · LỖI KẾT NỐI"}[data.feed_state] || liveLabel+" · CHƯA CÓ DATA") : "MÔ PHỎNG (DEMO)";
     $("#mode-badge").className = "badge " + (liveReady ? "badge-live" : "badge-demo");
-    $("#connection-label").textContent = viStatus(data.connection_status);
-    $("#connection-dot").className = "status-dot " + (
-      data.connection_status === "connected" ? "connected" :
-      ["error", "disconnected"].includes(data.connection_status) ? "error" : ""
-    );
+    const verifiedLive = live && data.feed_state === "live" && data.realtime_verified === true;
+    const outsideSession = data.feed_state === "outside_session";
+    const workerActive = data.worker_process_alive === true || ["running", "heartbeat_delayed"].includes(data.worker_status);
+    const failedFeed = ["error", "disconnected", "persistence_error", "persistence_stale", "degraded"].includes(data.feed_state) || ["error", "disconnected"].includes(data.connection_status);
+    $("#connection-label").textContent = verifiedLive ? "Đang nhận và lưu realtime" : outsideSession ? "Ngoài phiên · xem dữ liệu đã lưu" : workerActive ? "Đang kết nối · chưa xác nhận dữ liệu mới" : failedFeed ? "Mất kết nối hoặc chưa lưu được dữ liệu" : "Chưa xác minh dữ liệu realtime";
+    $("#connection-dot").className = "status-dot " + (verifiedLive ? "connected" : outsideSession ? "idle" : failedFeed ? "error" : "pending");
     $("#last-update").textContent = fmtDateTime(data.data_as_of || data.meta?.data_as_of || data.last_data_at);
     const notice = $("#global-notice");
     const feedWarning = ["disconnected", "error", "delayed", "stale", "awaiting_persistence", "persistence_error", "persistence_stale", "degraded", "subscription_partial", "subscription_unverified"].includes(data.feed_state);
@@ -337,7 +353,12 @@ function renderCollectorStatus(data) {
     ["Xác nhận kênh quote / sàn", (data.subscription_status || "chưa xác nhận") + " · " + ((data.subscribed_boards || []).join(", ") || "chưa có danh sách")],
     ["SSI xác nhận đăng ký", fmt(data.subscription_ack_count, 0) + (data.subscription_error ? " · " + data.subscription_error : "")],
     ["Ghi quote / snapshot vào DB", (data.quote_persistence_status || "chưa xác nhận") + " · hàng đợi " + fmt(data.queue_depth, 0) + " · rớt " + fmt(data.queue_dropped, 0)],
+    ["Spool đang chờ / dung lượng", fmt(data.queue_depth, 0) + " quote · " + fmt(data.trade_queue_depth, 0) + " trade · " + fmt((data.spool_size_bytes || 0) / 1048576, 1) + " MB"],
+    ["Tốc độ nhận / ghi quote", fmt(data.quote_received_per_second, 1) + " / " + fmt(data.quote_persisted_per_second, 1) + " dòng/giây"],
+    ["Tốc độ nhận / ghi trade", fmt(data.trade_received_per_second, 1) + " / " + fmt(data.trade_persisted_per_second, 1) + " dòng/giây"],
+    ["Độ trễ p95 spool / ghi quote / ghi trade", fmt(data.spool_write_latency_ms_p95, 1) + " / " + fmt(data.quote_db_write_latency_ms_p95, 1) + " / " + fmt(data.trade_db_write_latency_ms_p95, 1) + " ms"],
     ["Trade: xác nhận / ghi DB", (data.trade_subscription_status || "chưa xác nhận") + " / " + (data.trade_persistence_status || "chưa xác nhận")],
+    ["Đối soát cuối phiên", data.drain_status === "complete" ? "Đã xả hết hàng đợi và spool quote / trade / bar" : data.drain_status === "incomplete" ? "Chưa hoàn tất · còn dữ liệu cần xả hoặc kiểm tra" : "Collector đang chạy · chỉ xác nhận hoàn tất sau khi dừng và đối soát"],
     ["Realtime đã xác minh", data.realtime_verified === true ? "Có · kênh + message + DB" : "Chưa · " + (data.feed_state || "chưa rõ")],
     ["Nhịp hoạt động (heartbeat)", fmtTime(data.worker_heartbeat_at) + (heartbeatAge !== "—" ? " · " + heartbeatAge : "")],
     ["Mã lượt thu thập", data.collector_run_id ?? "—"],
@@ -368,44 +389,22 @@ async function loadSymbols() {
 async function loadOverview() {
   // The SSI-specific enhanced loader owns the dashboard; skip the legacy full-table request.
   if (window.enhancedOverviewInstalled) return;
-  let overviewCoreRendered = false;
   try {
     await loadSymbols();
     const selected = $("#overview-symbol").value;
     const symbol = selected && selected !== "__all__" ? selected : null;
     const limit = Number($("#overview-limit").value || 120);
-    const data = await api("/api/overview?limit=" + limit + (symbol ? "&symbol=" + encodeURIComponent(symbol) : ""));
-    // enhancements.js owns the overview metrics once its unified loader is installed.
-    // Do not let this legacy request overwrite those cards if it finishes later.
-    if (window.enhancedOverviewInstalled && $("#kpi-spread").textContent.trim() !== "—") return;
+    const data = await api("/api/overview?summary_only=true&window_minutes=" + limit + (symbol ? "&symbol=" + encodeURIComponent(symbol) : ""));
     $("#kpi-symbols").textContent = fmt(data.symbols_count, 0);
     $("#kpi-spread").textContent = fmt(data.median_spread_bps);
     $("#kpi-depth").textContent = fmt(data.median_total_depth_value, 0);
     $("#kpi-valid").textContent = data.valid_snapshot_rate == null ? "—" : (data.valid_snapshot_rate * 100).toFixed(1) + "%";
     $("#kpi-valid-count").textContent = fmt(data.valid_observation_count, 0) + " / " + fmt(data.observation_count, 0) + " snapshot hợp lệ";
     $("#overview-symbol-label").textContent = symbol || "Tất cả mã";
-    renderLineChart("#spread-chart", data.series, "spread_bps", "#008A45", "Chênh lệch giá mua – bán (spread) theo thời gian");
-      renderDepthChart("#depth-chart", data.series);
-    overviewCoreRendered = true;
-    try {
-      const rankings = await api("/api/rankings?limit=5&window_minutes=" + limit);
-      if (window.renderOverviewSpreadRanking) {
-        window.renderOverviewSpreadRanking(rankings, Number($("#overview-limit")?.value || 60), window.MarketClock?.get() || {});
-      } else {
-        const preview = (rankings.lowest_spread || []).slice(0, 5).map((row, index) => [
-          '<strong>' + (index + 1) + '</strong>',
-          '<strong>' + escapeHtml(row.symbol) + '</strong>',
-          fmt(row.median_spread_bps) + " điểm cơ bản (bps)",
-          fmt(row.snapshot_count, 0)
-        ]);
-        $("#overview-ranking").innerHTML = table(["Hạng", "Mã", "Trung vị chênh lệch giá (spread)", "Số ảnh chụp dữ liệu (snapshots)"], preview);
-      }
-    } catch {
-      const ranking = $("#overview-ranking");
-      if (ranking) ranking.innerHTML = '<div class="empty-state">Chưa tải được bảng xếp hạng; các biểu đồ vẫn hiển thị độc lập.</div>';
-    }
+    $("#spread-chart").innerHTML = '<div class="empty-state">Chưa nạp được bộ hiển thị biểu đồ SSI.</div>';
+    $("#depth-chart").innerHTML = '<div class="empty-state">Chưa nạp được bộ hiển thị biểu đồ SSI.</div>';
   } catch (error) {
-    if (!overviewCoreRendered) $("#spread-chart").innerHTML = '<div class="empty-state">Chưa tải được biểu đồ thanh khoản trong cửa sổ đã chọn.</div>';
+    $("#spread-chart").innerHTML = '<div class="empty-state">Chưa tải được chỉ số tổng quan SSI.</div>';
   }
 }
 async function loadDetail() {
@@ -449,6 +448,12 @@ async function loadDetail() {
 let rankingPayload = null;
 let rankingTab = "spread";
 let rankingVisibleCount = 10;
+let rankingRequestController = null;
+let rankingRequestKey = "";
+let rankingRequestPromise = null;
+let rankingPayloadKey = "";
+let rankingFetchedAt = 0;
+let rankingSearchTimer = 0;
 function renderRankings() {
   const host = $("#ranking-table-container");
   if (!host) return;
@@ -469,94 +474,61 @@ function renderRankings() {
     const movement = change == null || !Number.isFinite(change) ? '<span class="rank-change new">Chưa có hạng trước</span>' : change > 0 ? `<span class="rank-change up">↑ ${change} hạng</span>` : change < 0 ? `<span class="rank-change down">↓ ${Math.abs(change)} hạng</span>` : '<span class="rank-change same">0 hạng</span>';
     const tie = row.one_tick_tie ? '<span class="rank-tie">1 bước giá</span>' : '';
     const rankClass=change>0?' moved-up':change<0?' moved-down':'';
-    return `<tr class="ranking-row${rankClass}"><td><span class="rank-number">${index + 1}</span>${movement}</td><td><button type="button" class="rank-symbol" aria-label="Mã ${escapeHtml(row.symbol)}">${escapeHtml(row.symbol)}</button><small class="rank-exchange">${escapeHtml(row.board || "—")}</small><button type="button" class="quick-watch-button" data-quick-watch-symbol="${escapeHtml(row.symbol)}">＋ Danh mục</button></td><td><strong>${metric(row)}</strong>${tie}</td><td><strong>${fmt(row.median_spread_bps, 2)} bps</strong><small>${fmt(row.median_spread_ticks, 1)} bước giá</small></td><td><strong>${fmt(row.median_total_depth_value, 0)} đồng</strong><small>Giá trị niêm yết top 3</small></td><td><strong>${fmt(row.bar_count || row.sample_count || row.snapshot_count, 0)}</strong><small>bar hợp lệ</small></td></tr>`;
+    return `<tr class="ranking-row${rankClass}"><td><span class="rank-number">${fmt(row.rank || index + 1, 0)}</span>${movement}</td><td><button type="button" class="rank-symbol" aria-label="Mã ${escapeHtml(row.symbol)}">${escapeHtml(row.symbol)}</button><small class="rank-exchange">${escapeHtml(row.board || "—")}</small><button type="button" class="quick-watch-button" data-quick-watch-symbol="${escapeHtml(row.symbol)}">＋ Danh mục</button></td><td><strong>${metric(row)}</strong>${tie}</td><td><strong>${fmt(row.median_spread_bps, 2)} bps</strong><small>${fmt(row.median_spread_ticks, 1)} bước giá</small></td><td><strong>${fmt(row.median_total_depth_value, 0)} đồng</strong><small>Giá trị niêm yết top 3</small></td><td><strong>${fmt(row.bar_count || row.sample_count || row.snapshot_count, 0)}</strong><small>bar hợp lệ</small></td></tr>`;
   }).join("");
   const labels={spread:"Spread thấp nhất",depth:"Độ sâu top 3 cao nhất",widen:"Spread nới rộng nhiều nhất",fall:"Độ sâu suy giảm nhiều nhất"};
   const empty=rankingPayload.symbols_with_window_bars===0
     ? `Không có bar SSI trong cửa sổ ${rankingPayload.sample_window_minutes} phút đã chọn. Dữ liệu sổ lệnh mới nhất lưu đến ${escapeHtml(rankingPayload.window_end_exclusive || "—")}.`
     : query ? `Không tìm thấy mã “${escapeHtml(query)}” trong nhóm ${labels[rankingTab].toLocaleLowerCase("vi-VN")}.` : `Có ${fmt(rankingPayload.symbols_with_window_bars,0)} mã có bar trong cửa sổ, nhưng chưa mã nào đạt tối thiểu ${fmt(rankingPayload.minimum_eligible_samples,0)} bar hợp lệ.`;
-  const clock=window.MarketClock?.get?.()||{},live=clock.market_state==="IN_SESSION",comparison=rankingPayload.comparison_session_date?`So với phiên ${fmtDate(rankingPayload.comparison_session_date)}, cùng khung giờ`:rankingPayload.rank_change_basis||"Chưa có dữ liệu phiên trước để so sánh";
+  const clock=window.MarketClock?.get?.()||{},live=clock.market_state==="IN_SESSION",comparisonDate=rankingPayload.comparison_session_date?fmtDate(rankingPayload.comparison_session_date):null,comparison= comparisonDate?(Number(rankingPayload.comparison_eligible_symbols||0)>0?`So với phiên ${comparisonDate}, cùng khung giờ`:`Phiên liền trước ${comparisonDate} chưa có bar SSI đủ điều kiện để đối chiếu`):rankingPayload.rank_change_basis||"Chưa có dữ liệu phiên trước để so sánh";
   host.innerHTML = shown.length ? `<div class="ranking-board"><div class="ranking-board-meta"><span class="ranking-live-dot${live?' live':''}"></span><b>${fmt(rankingPayload.eligible_symbols,0)} mã đủ điều kiện</b><span>${live?'Thứ hạng cập nhật theo SSI':'Thứ hạng từ bar SSI đã lưu'} · ${escapeHtml(comparison)}</span></div><table class="ranking-table ranking-full-table"><thead><tr><th>HẠNG · THAY ĐỔI</th><th>MÃ / SÀN</th><th>${labels[rankingTab].toLocaleUpperCase("vi-VN")}</th><th>SPREAD TRUNG VỊ</th><th>ĐỘ SÂU TOP 3</th><th>SỐ BAR</th></tr></thead><tbody>${body}</tbody></table><div class="ranking-board-note">↑ tăng hạng · ↓ giảm hạng · 0 hạng không đổi. Thiếu dữ liệu phiên trước thì không suy đoán thứ hạng.</div></div>` : `<div class="empty-state ranking-empty-state">${empty}</div>`;
-  $("#ranking-count").textContent = `Hiển thị ${shown.length} / ${rows.length} mã · ${fmt(rankingPayload.eligible_symbols,0)} mã đủ điều kiện`;
+  $("#ranking-count").textContent = query
+    ? `Hiển thị ${shown.length} / ${fmt(rankingPayload.matching_symbols ?? rows.length,0)} mã khớp · ${fmt(rankingPayload.eligible_symbols,0)} mã đủ điều kiện`
+    : `Hiển thị ${shown.length} / ${rows.length} mã · ${fmt(rankingPayload.eligible_symbols,0)} mã đủ điều kiện`;
   const more=$("#ranking-more"); if(more){more.hidden=shown.length>=rows.length;more.textContent=`Xem thêm ${Math.min(25,rows.length-shown.length)}`;}
   const note=$("#ranking-live-note"); if(note) note.textContent=`${rankingPayload.note||""} Cửa sổ ${rankingPayload.sample_window_minutes} phút · từ ${fmtTime(rankingPayload.window_start)} đến ${fmtTime(rankingPayload.window_end_exclusive)} · bar phiên ${fmtDate(rankingPayload.comparison_session_date||String(rankingPayload.window_end_exclusive||"").slice(0,10))}. Spread thấp và độ sâu cao là hai chiều quan sát riêng, không phải khuyến nghị giao dịch.`;
 }
 async function loadRankings() {
   const host=$("#ranking-table-container");
-  if(host)host.innerHTML='<div class="empty-state">Đang tải dữ liệu xếp hạng SSI…</div>';
-  try {
-    const windowMinutes=Number($("#ranking-limit")?.value||60),board=$("#ranking-board")?.value||"";
-    const params=new URLSearchParams({limit:"2000",window_minutes:String(windowMinutes)});if(board)params.set("board",board);
-    rankingPayload=await api("/api/rankings?"+params.toString());
-    rankingVisibleCount=Number($("#ranking-size")?.value||10);
-    renderRankings();
-    const updated=$("#ranking-updated");if(updated)updated.textContent=rankingPayload.comparison_session_date?`Đối chiếu phiên ${fmtDate(rankingPayload.comparison_session_date)}`:`Dữ liệu SSI · ${fmtTime(rankingPayload.window_end_exclusive)}`;
-  } catch(error) {
-    rankingPayload=null;
-    if(host)host.innerHTML=`<div class="empty-state ranking-empty-state">Không tải được dữ liệu xếp hạng: ${escapeHtml(error.message)}<br><button class="button button-secondary" type="button" id="ranking-retry">Thử tải lại</button></div>`;
-    const updated=$("#ranking-updated");if(updated)updated.textContent="Lỗi tải dữ liệu";
-  }
+  const windowMinutes=Number($("#ranking-limit")?.value||60),board=$("#ranking-board")?.value||"";
+  const query=$("#ranking-search")?.value.trim()||"";
+  // Search on the server and return only matching ranked rows, not the full
+  // 2,000-row universe to the browser on every keystroke.
+  const requestedLimit=query?50:Math.max(1,Math.min(2000,rankingVisibleCount));
+  const params=new URLSearchParams({limit:String(requestedLimit),window_minutes:String(windowMinutes)});if(board)params.set("board",board);if(query)params.set("symbol",query);
+  const requestKey=params.toString();
+  const marketClock=window.MarketClock?.get?.()||{};
+  const rankingCacheTtl=(marketClock.market_state||marketClock.state)==="IN_SESSION"?5000:60000;
+  if(rankingPayload&&rankingPayloadKey===requestKey&&Date.now()-rankingFetchedAt<rankingCacheTtl){renderRankings();return;}
+  if(rankingRequestPromise&&rankingRequestKey===requestKey)return rankingRequestPromise;
+  rankingRequestController?.abort();
+  const controller=new AbortController();rankingRequestController=controller;rankingRequestKey=requestKey;
+  if(host&&!rankingPayload)host.innerHTML='<div class="empty-state">Đang tải dữ liệu xếp hạng SSI…</div>';
+  const promise=(async()=>{
+    let timedOut=false;
+    const timeout=window.setTimeout(()=>{timedOut=true;controller.abort();},12000);
+    try {
+      const response=await fetch("/api/rankings?"+requestKey,{headers:{Accept:"application/json"},signal:controller.signal,cache:"no-store"});
+      if(!response.ok){let message=`HTTP ${response.status}`;try{message=(await response.json()).detail||message;}catch{}throw new Error(message);}
+      const data=await response.json();if(controller.signal.aborted){if(timedOut)throw new Error("Máy chủ phản hồi quá chậm (12 giây). Hãy thử tải lại.");return;}
+      rankingPayload=data;rankingPayloadKey=requestKey;rankingFetchedAt=Date.now();renderRankings();
+      const updated=$("#ranking-updated");if(updated)updated.textContent=data.comparison_session_date?`Đối chiếu phiên ${fmtDate(data.comparison_session_date)}`:`Dữ liệu SSI · ${fmtTime(data.window_end_exclusive)}`;
+    } catch(error) {
+      if(controller.signal.aborted&&!timedOut)return;
+      const message=timedOut?"Máy chủ phản hồi quá chậm (12 giây). Hãy thử tải lại.":error.message;
+      if(host)host.innerHTML=`<div class="empty-state ranking-empty-state">Không tải được dữ liệu xếp hạng: ${escapeHtml(message)}<br><button class="button button-secondary" type="button" id="ranking-retry">Thử tải lại</button></div>`;
+      const updated=$("#ranking-updated");if(updated)updated.textContent="Lỗi tải dữ liệu";
+    } finally {
+      window.clearTimeout(timeout);
+      if(rankingRequestPromise===promise){rankingRequestPromise=null;rankingRequestKey="";rankingRequestController=null;}
+    }
+  })();
+  rankingRequestPromise=promise;return promise;
 }
-let alertsLoadedCount = 0;
-let alertsTotalCount = 0;
-async function loadAlerts(offset = 0) {
-  void initAlertSymbolSearch();
-  try {
-    const pageSize = 100;
-    const symbol = document.querySelector("#alert-symbol-search")?.value.trim().toUpperCase() || "";
-    const data = await api(`/api/alerts?limit=${pageSize}&offset=${offset}${symbol ? `&symbol=${encodeURIComponent(symbol)}` : ""}`);
-    const alerts = data.alerts || [];
-    alertsTotalCount = Number(data.alert_count ?? data.total_count ?? alerts.length);
-    alertsLoadedCount = offset + alerts.length;
-    $("#alert-summary").innerHTML = '<span class="notice-icon">i</span><span>' +
-      (alertsTotalCount ? `${symbol ? `Mã ${escapeHtml(symbol)} · ` : ""}${alertsLoadedCount.toLocaleString("vi-VN")} / ${alertsTotalCount.toLocaleString("vi-VN")} cảnh báo đã tải.` :
-        "Chưa có cảnh báo được lưu. Mốc tham chiếu (baseline) cần tối thiểu " + data.baseline_min_observations + " quan sát hợp lệ.") + '</span>';
-    const rendered = table(
-      ["Mã", "Loại cảnh báo", "Mức độ", "Chỉ số (metric)", "Ngưỡng", "Số mẫu", "Thời điểm", "Giải thích"],
-      alerts.map((row) => [
-        '<strong>' + escapeHtml(row.symbol) + '</strong>', escapeHtml(viAlert(row.alert_type)),
-        escapeHtml(viStatus(row.severity)), fmt(row.metric_value), fmt(row.threshold_value),
-        fmt(row.baseline_window, 0), fmtTime(row.triggered_at), escapeHtml(row.explanation)
-      ]),
-      "Chưa có cảnh báo cho nguồn dữ liệu này."
-    );
-    const host = $("#alerts-table");
-    if (offset > 0 && host.querySelector("tbody")) {
-      const temp = document.createElement("div"); temp.innerHTML = rendered;
-      host.querySelector("tbody").insertAdjacentHTML("beforeend", temp.querySelector("tbody")?.innerHTML || "");
-    } else host.innerHTML = rendered;
-    let pager = document.querySelector("#alerts-pager");
-    if (!pager) { pager = document.createElement("div"); pager.id = "alerts-pager"; pager.className = "alerts-pager"; host.after(pager); }
-    pager.innerHTML = alertsLoadedCount < alertsTotalCount
-      ? `<span>Đang hiển thị ${alertsLoadedCount.toLocaleString("vi-VN")} trên ${alertsTotalCount.toLocaleString("vi-VN")} cảnh báo</span><button class="button button-secondary" type="button" id="alerts-load-more">Tải thêm 100 cảnh báo</button>`
-      : `<span>Đã hiển thị tất cả ${alertsTotalCount.toLocaleString("vi-VN")} cảnh báo</span>`;
-    document.querySelector("#alerts-load-more")?.addEventListener("click", () => loadAlerts(alertsLoadedCount), { once: true });
-  } catch (error) {
-    $("#alerts-table").innerHTML = '<div class="empty-state">' + escapeHtml(error.message) + '</div>';
-  }
-}
-
-async function initAlertSymbolSearch() {
-  const list = document.querySelector("#alert-symbol-options");
-  if (!list || list.dataset.loaded) return;
-  list.dataset.loaded = "1";
-  try {
-    const data = await api("/api/symbols");
-    list.innerHTML = (data.symbols || []).map((symbol) => `<option value="${escapeHtml(symbol)}"></option>`).join("");
-  } catch (_) { list.dataset.loaded = ""; }
-}
-document.addEventListener("submit", (event) => {
-  if (event.target?.id !== "alert-symbol-filter") return;
-  event.preventDefault();
-  loadAlerts(0);
-});
-document.addEventListener("click", (event) => {
-  if (event.target?.id !== "alert-symbol-clear") return;
-  const input = document.querySelector("#alert-symbol-search");
-  if (input) input.value = "";
-  loadAlerts(0);
-});
-
+// enhancements.js wraps this loader from a separate script. Expose the
+// original function before that wrapper is installed, otherwise the wrapper
+// resolves an undefined base function and leaves the rankings page loading.
+window.loadRankings = loadRankings;
 async function loadMethodology() {
   try {
     const data = await api("/api/methodology");
@@ -636,9 +608,9 @@ $("#disconnect-data").addEventListener("click", async () => {
 
 $("#detail-symbol").addEventListener("change", () => (window.loadDetail || loadDetail)());
 $("#ranking-limit").addEventListener("change", () => (window.loadRankings || loadRankings)());
-$("#ranking-size")?.addEventListener("change", () => { rankingVisibleCount=Number($("#ranking-size").value||10);renderRankings(); });
-$("#ranking-search")?.addEventListener("input", () => renderRankings());
-$("#ranking-more")?.addEventListener("click", () => { rankingVisibleCount+=25;renderRankings(); });
+$("#ranking-size")?.addEventListener("change", () => { rankingVisibleCount=Number($("#ranking-size").value||10);(window.loadRankings||loadRankings)(); });
+$("#ranking-search")?.addEventListener("input", () => { window.clearTimeout(rankingSearchTimer);rankingSearchTimer=window.setTimeout(()=>{rankingVisibleCount=Number($("#ranking-size")?.value||10);(window.loadRankings||loadRankings)();},350); });
+$("#ranking-more")?.addEventListener("click", () => { rankingVisibleCount+=25;(window.loadRankings||loadRankings)(); });
 document.addEventListener("click", event => {
   const tab=event.target.closest("[data-ranking-tab]");
   if(tab){rankingTab=tab.dataset.rankingTab;document.querySelectorAll("[data-ranking-tab]").forEach(button=>button.setAttribute("aria-selected",String(button===tab)));rankingVisibleCount=Number($("#ranking-size")?.value||10);renderRankings();}

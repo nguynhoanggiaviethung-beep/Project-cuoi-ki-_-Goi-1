@@ -36,9 +36,13 @@ BASELINE_SESSIONS = 120
 BASELINE_MIN_OBSERVATIONS = BASELINE_MIN_BARS
 PEER_MIN_SIZE = 20
 MIN_BAR_SNAPSHOTS = int(os.getenv("MIN_BAR_SNAPSHOTS", "1"))
+# Three adjacent minute bars are a persistence filter; cooldown only limits duplicate notifications.
 ALERT_CONSECUTIVE_BARS = int(os.getenv("ALERT_CONSECUTIVE_BARS", "3"))
 ALERT_COOLDOWN_MIN = int(os.getenv("ALERT_COOLDOWN_MIN", "15"))
-MARKET_TURNOVER_SPIKE_MULTIPLIER = max(1.0, float(os.getenv("MARKET_TURNOVER_SPIKE_MULTIPLIER", "1.4")))
+# Tail cutoffs are estimated from prior SSI data, not fixed absolute imbalances.
+ALERT_IMBALANCE_PERCENTILE = 90.0
+MARKET_TURNOVER_SPIKE_PERCENTILE = 95.0
+MARKET_TURNOVER_SPIKE_BASELINE_SESSIONS = 20
 MIN_BARS_FOR_RANKING = max(1, int(os.getenv("MIN_BARS_FOR_RANKING", os.getenv("RANKING_MIN_BARS", "30"))))
 # Backward-compatible name retained for existing callers.
 RANKING_MIN_BARS = MIN_BARS_FOR_RANKING
@@ -47,11 +51,17 @@ ORDER_COST_LEVELS = max(1, min(10, int(os.getenv("ORDER_COST_LEVELS", "3"))))
 # Alert thresholds alias the same fixed classification thresholds used by watchlists.
 SPREAD_PERCENTILE = STRESS_SPREAD_PERCENTILE
 DEPTH_PERCENTILE = STRESS_DEPTH_PERCENTILE
-IMBALANCE_THRESHOLD = float(os.getenv("IMBALANCE_THRESHOLD", "0.60"))
+# Queue-imbalance trigger is the P90 of absolute values in the qualified same-symbol baseline.
 RECONNECT_MAX_SECONDS = int(os.getenv("RECONNECT_MAX_SECONDS", "30"))
 MAX_EVENT_DELAY_SECONDS = max(1.0, float(os.getenv("MAX_EVENT_DELAY_SECONDS", "30")))
 CLOCK_SKEW_TOLERANCE_SECONDS = max(0.0, float(os.getenv("CLOCK_SKEW_TOLERANCE_SECONDS", "5")))
-HISTORY_REST_MIN_INTERVAL_SECONDS = max(0.0, float(os.getenv("HISTORY_REST_MIN_INTERVAL_SECONDS", "0.5")))
+# Keep a conservative floor even if a local .env accidentally sets zero. This
+# controls sequential historical REST calls only; it does not affect WebSocket.
+HISTORY_REST_MIN_INTERVAL_FLOOR_SECONDS = 1.0
+HISTORY_REST_MIN_INTERVAL_SECONDS = max(
+    HISTORY_REST_MIN_INTERVAL_FLOOR_SECONDS,
+    float(os.getenv("HISTORY_REST_MIN_INTERVAL_SECONDS", "1.0")),
+)
 HISTORY_REST_MAX_RETRIES = max(0, min(8, int(os.getenv("HISTORY_REST_MAX_RETRIES", "4"))))
 HISTORY_REST_MAX_BACKOFF_SECONDS = max(1.0, float(os.getenv("HISTORY_REST_MAX_BACKOFF_SECONDS", "30")))
 HISTORY_START_DATE = os.getenv("HISTORY_START_DATE", "2000/01/01").strip() or "2000/01/01"

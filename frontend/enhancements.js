@@ -5,8 +5,8 @@
     VPB: { name: 'Ngân hàng TMCP Việt Nam Thịnh Vượng', sector: 'Ngân hàng' }
   };
   const colors = ['#008A45', '#E2231A', '#68A92E', '#A7BF36', '#00592E'];
-  const routeOrder = ['overview','watchlist','detail','rankings','alerts','methodology','guide','intro'];
-  let marketHistoryCache=null,marketHistoryFetchedAt=0,marketHistoryCacheKey='';
+  const routeOrder = ['overview','watchlist','detail','rankings','methodology','guide','intro'];
+  let marketHistoryCache=null,marketHistoryFetchedAt=0,marketHistoryCacheKey='',savedLeadersCache=null,savedLeadersCacheKey='',savedLeadersFetchedAt=0;
   let turnoverMetric='value',turnoverPayload=null,turnoverResizeObserver=null,turnoverSignature='',turnoverHistoryRequested=true;
   let marketLiquidityPayload=null,marketLiquidityFetchedAt=0,marketLiquidityBoard='',marketLiquidityResizeObserver=null,marketLiquiditySignature='';
   const marketLiquidityPayloadCache=new Map();
@@ -14,7 +14,7 @@
   const tradeTapeCache=new Map(),tradeTapeRequests=new Map();
   const chartHistoryMode={spread:false,depth:false};
   const spreadProfileCache=new Map();let spreadProfileRequestId=0;
-  let symbolsCache=null,symbolsFetchedAt=0,securitiesDirectory=[],detailSearchDirty=false;
+  let symbolsCache=null,symbolsFetchedAt=0,securitiesDirectory=[],detailSearchDirty=false,overviewSymbolOptionsReady=false;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const sourceName = (s) => String(s||'').toLowerCase()==='live'?'Trực tiếp (LIVE) · SSI FastConnect':String(s||'').toLowerCase()==='ssi'?'Dữ liệu SSI đã lưu':'Mô phỏng (DEMO)';
   const statusName = (s) => ({connected:'Đã kết nối (connected)',connecting:'Đang kết nối (connecting)',reconnecting:'Đang kết nối lại (reconnecting)',disconnected:'Đã ngắt kết nối (disconnected)',error:'Có lỗi (error)',stopped:'Đã dừng (stopped)',valid:'Hợp lệ (valid)',invalid:'Không hợp lệ (invalid)',full:'Đủ lượng hiển thị (full)',partial:'Khớp một phần (partial)',active:'Đang có hiệu lực (active)',resolved:'Đã xử lý (resolved)',high:'Cao (high)',medium:'Trung bình (medium)',low:'Thấp (low)'}[String(s||'').toLowerCase()]||s||'—');
@@ -27,13 +27,13 @@
   };
   function overviewFilterKey(){const f=overviewDataStore.filters;return [f.symbol,f.dateFrom,f.dateTo,f.preset,f.chartWindow,f.board].join('|');}
   function overviewSourceKey(url){if(url.includes('/api/market-turnover')||url.includes('/api/market-breadth?')||url.includes('/api/market-leaders')||url.includes('/api/price-history')||url.includes('/api/market-history-range')||url.includes('/api/symbols')||url.includes('/api/market-depth')||url.includes('/api/intraday-profile')||url.includes('/api/liquidity-map')||url.includes('/api/market-liquidity-baseline'))return 'historical';if(url.includes('/api/market-liquidity-intraday')||url.includes('/api/market-breadth-intraday')||url.includes('/api/overview')||url.includes('/api/trades')||url.includes('/api/rankings')||url.includes('/api/status'))return 'realtime';return 'other';}
-  function overviewWidgetNodes(url){if(url.includes('/api/market-liquidity-intraday')||url.includes('/api/market-liquidity-baseline'))return ['#market-liquidity-chart'];if(url.includes('/api/market-turnover'))return ['#market-turnover-chart'];if(url.includes('/api/market-depth'))return ['#depth-chart'];if(url.includes('/api/liquidity-map'))return ['#liquidity-map'];if(url.includes('/api/trades'))return ['#live-trade-tape'];if(url.includes('/api/rankings'))return ['#overview-ranking'];if(url.includes('/api/intraday-profile'))return ['#intraday-profile'];if(url.includes('/api/market-leaders'))return ['#spread-compare','#coverage-chart'];if(url.includes('/api/market-breadth'))return ['#spread-chart','#imbalance-chart','#historical-price-chart'];if(url.includes('/api/overview'))return ['#spread-chart','#overview-data-context'];return [];}
+  function overviewWidgetNodes(url){if(url.includes('/api/market-liquidity-intraday')||url.includes('/api/market-liquidity-baseline'))return ['#market-liquidity-chart'];if(url.includes('/api/market-turnover'))return ['#market-turnover-chart'];if(url.includes('/api/market-depth'))return ['#depth-chart'];if(url.includes('/api/liquidity-map'))return ['#liquidity-map'];if(url.includes('/api/trades'))return ['#live-trade-tape'];if(url.includes('/api/rankings'))return ['#overview-ranking'];if(url.includes('/api/intraday-profile'))return ['#intraday-profile'];if(url.includes('/api/market-leaders'))return ['#spread-compare','#coverage-chart'];if(url.includes('/api/market-breadth'))return ['#spread-chart','#imbalance-chart'];if(url.includes('/api/overview'))return ['#spread-chart','#overview-data-context'];return [];}
   function setOverviewWidgetState(url,state,message=''){for(const selector of overviewWidgetNodes(url)){const node=document.querySelector(selector);if(!node)continue;node.dataset.widgetState=state;node.setAttribute('aria-busy',String(state==='loading'));let stale=node.querySelector(':scope > .widget-stale-badge');if(state==='stale'){if(!stale){stale=document.createElement('span');stale.className='widget-stale-badge';stale.setAttribute('role','status');stale.textContent='Chưa làm mới được · đang giữ dữ liệu đã tải';node.appendChild(stale);}node.setAttribute('aria-description','Đang hiển thị dữ liệu SSI đã tải gần nhất; lượt làm mới mới nhất chưa thành công.');}else{stale?.remove();node.removeAttribute('aria-description');}if(state==='loading'&&!node.dataset.widgetReady)node.innerHTML='<div class="widget-skeleton" aria-label="Đang tải dữ liệu"></div>';else if(state==='empty'&&!node.dataset.widgetReady)node.innerHTML='<div class="empty-state">'+esc(message||'Chưa có dữ liệu SSI trong phạm vi đã chọn.')+'</div>';else if(state==='error'&&!node.dataset.widgetReady)node.innerHTML='<div class="empty-state research-retry"><span>Khối này chưa tải được dữ liệu SSI.</span><button type="button" class="button button-secondary" data-retry-overview>Thử lại</button></div>';}}
   async function call(url,options={}){
     const historicalRoute=/^\/api\/(market-turnover|price-history|market-leaders|market-history-range)(?:\?|$)/.test(url)||/^\/api\/market-breadth(?:\?|$)/.test(url),
       heavyAggregateRoute=/^\/api\/(market-depth|liquidity-map|rankings|intraday-profile|market-liquidity-intraday|market-liquidity-baseline)/.test(url),
       overviewReadModelRoute=/^\/api\/overview(?:\?|$)/.test(url),
-      requestTimeout=historicalRoute||heavyAggregateRoute?90000:overviewReadModelRoute?60000:15000;
+      requestTimeout=historicalRoute||heavyAggregateRoute?15000:overviewReadModelRoute?8000:8000;
     const isOverview=window.sliRoute==='overview'&&!options.noStore;
     if(!isOverview){const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),requestTimeout);try{const r=await fetch(url,{...options,signal:options.signal||controller.signal});if(!r.ok)throw Error('HTTP '+r.status);return await r.json();}finally{clearTimeout(timeout);}}
     const currentKey=overviewFilterKey();
@@ -98,12 +98,12 @@
     const grids=Array.from({length:5},(_,i)=>{const value=maxVolume*i/4,yy=y(value);return `<line x1="${p.l}" x2="${w-p.r}" y1="${yy}" y2="${yy}" class="depth-grid"/><text x="${p.l-8}" y="${yy+4}" text-anchor="end">${num(value,0)}</text>`}).join('');
     host.innerHTML=`<svg class="depth-svg cumulative-depth-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Độ sâu tích lũy theo giá; ${curve.levels_used} mức giá được dùng">${grids}<path d="${stepPath(bid)}" class="depth-bid-line"/><path d="${stepPath(ask)}" class="depth-ask-line"/><line x1="${x(mid)}" x2="${x(mid)}" y1="${p.t}" y2="${h-p.b}" class="depth-zero" stroke-dasharray="4 4"/><text x="${p.l}" y="13" class="depth-unit">Khối lượng tích lũy · cổ phiếu · ${curve.levels_used} mức</text><text x="${p.l}" y="${h-9}" text-anchor="start">${num(minPrice,0)}</text><text x="${x(mid)}" y="${h-9}" text-anchor="middle">${num(mid,0)} · giá giữa</text><text x="${w-p.r}" y="${h-9}" text-anchor="end">${num(maxPrice,0)}</text></svg>`;
   }
-  const baseRankings=window.loadRankings,baseAlerts=window.loadAlerts,baseMethodology=window.loadMethodology;
+  const baseRankings=window.loadRankings,baseMethodology=window.loadMethodology;
   const enhanceWatchButtons=()=>window.watchAddQuickButtons?.();
-  const enhancedRankings=async()=>{await baseRankings?.();enhanceWatchButtons();},enhancedAlerts=async(...args)=>{await baseAlerts?.(...args);enhanceWatchButtons();},enhancedMethodology=()=>baseMethodology?.();
+  const enhancedRankings=async()=>{await baseRankings?.();enhanceWatchButtons();},enhancedMethodology=()=>baseMethodology?.();
 
   function setupMarketBackground() {
-    if (document.querySelector('#market-background')) return;
+    if (document.querySelector('#market-video-background')) return;
     const video = document.createElement('video');
     video.id = 'market-video-background';
     video.setAttribute('aria-hidden', 'true');
@@ -112,154 +112,36 @@
     // the entire file while it is also rendering the dashboard and charts.
     // Keep the animated look, but let the browser fetch metadata before play.
     const saveData = Boolean(navigator.connection?.saveData);
-    let videoSuppressed = saveData, videoPlaying = false;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     video.muted = true; video.loop = true; video.autoplay = false; video.preload = 'metadata';
     video.src = '/assets/assets/stock-market-background.mp4';
     document.body.prepend(video);
     const shade = document.createElement('div');
     shade.id = 'market-video-shade'; shade.setAttribute('aria-hidden', 'true');
     document.body.insertBefore(shade, video.nextSibling);
-    const canvas = document.createElement('canvas');
-    canvas.id = 'market-background';
-    canvas.setAttribute('aria-hidden', 'true');
-    document.body.prepend(canvas);
-    const ctx = canvas.getContext('2d', { alpha: true });
-    if (!ctx) return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let width = 0, height = 0, scale = 1, frame = 0, previous = 0, lastCandle = 0;
-    let candles = [];
-    let sparkles = [];
-    const resize = () => {
-      scale = Math.min(window.devicePixelRatio || 1, 1.25);
-      width = window.innerWidth; height = window.innerHeight;
-      canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale);
-      canvas.style.width = width + 'px'; canvas.style.height = height + 'px';
-      ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      const count = Math.ceil(width / 29) + 4;
-      candles = []; sparkles = [];
-      let price = height * .46;
-      for (let i = 0; i < count; i++) {
-        const open = price;
-        price = Math.max(height * .16, Math.min(height * .77, price + (Math.random() - .49) * Math.min(height * .055, 42)));
-        const close = price;
-        const wick = 9 + Math.random() * Math.min(height * .045, 32);
-        candles.push({ open, close, high: Math.max(height * .09, Math.min(open, close) - wick * Math.random()), low: Math.min(height * .84, Math.max(open, close) + wick * Math.random()), volume: .2 + Math.random() * .8 });
-      }
-      for (let i = 0; i < Math.max(28, Math.round(width / 24)); i++) sparkles.push({ x: Math.random() * width, y: Math.random() * height, phase: Math.random() * Math.PI * 2, size: 1 + Math.random() * 2.4, drift: .15 + Math.random() * .55 });
-      draw(performance.now());
-    };
-    const draw = (now) => {
-      if (!width || !height) return;
-      ctx.clearRect(0, 0, width, height);
-      const wash = ctx.createLinearGradient(0, 0, width, height);
-      wash.addColorStop(0, '#052c1c'); wash.addColorStop(.46, '#031b12'); wash.addColorStop(1, '#062718');
-      ctx.fillStyle = wash; ctx.fillRect(0, 0, width, height);
-      const glow = ctx.createRadialGradient(width * .72, height * .36, 5, width * .72, height * .36, Math.max(width, height) * .74);
-      glow.addColorStop(0, 'rgba(0,153,75,.20)'); glow.addColorStop(.56, 'rgba(0,107,63,.075)'); glow.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = glow; ctx.fillRect(0, 0, width, height);
-      ctx.strokeStyle = 'rgba(139,221,169,.105)'; ctx.lineWidth = 1;
-      const stepX = 82, stepY = 66, offset = (now * .021) % stepX;
-      for (let x = -stepX + offset; x < width; x += stepX) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); }
-      for (let y = 22; y < height; y += stepY) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
-      const spacing = 29, bodyW = 12, shift = ((now % 900) / 900) * spacing;
-      const line = [];
-      candles.forEach((c, i) => {
-        const x = width - (candles.length - i) * spacing + shift;
-        const up = c.close <= c.open;
-        const color = up ? '43,255,145' : '255,76,88';
-        ctx.save(); ctx.shadowColor = up ? 'rgba(43,255,145,.72)' : 'rgba(255,76,88,.62)'; ctx.shadowBlur = 17;
-        ctx.strokeStyle = `rgba(${color},.73)`; ctx.lineWidth = 1.8;
-        ctx.beginPath(); ctx.moveTo(x + bodyW / 2, c.high); ctx.lineTo(x + bodyW / 2, c.low); ctx.stroke();
-        const top = Math.min(c.open, c.close), bodyH = Math.max(4, Math.abs(c.close - c.open));
-        const candleGlow = ctx.createLinearGradient(x, top, x + bodyW, top + bodyH);
-        candleGlow.addColorStop(0, `rgba(${color},.48)`); candleGlow.addColorStop(.5, `rgba(${color},.88)`); candleGlow.addColorStop(1, `rgba(${color},.5)`);
-        ctx.fillStyle = candleGlow; ctx.fillRect(x, top, bodyW, bodyH);
-        ctx.restore();
-        ctx.fillStyle = up ? 'rgba(43,255,145,.21)' : 'rgba(255,76,88,.19)'; ctx.fillRect(x + 2, height * .91 - c.volume * 31, bodyW - 4, c.volume * 31);
-        line.push([x + bodyW / 2, c.close]);
-      });
-      if (line.length > 1) {
-        ctx.beginPath(); line.forEach((point, i) => i ? ctx.lineTo(point[0], point[1]) : ctx.moveTo(point[0], point[1]));
-        ctx.save(); ctx.shadowColor = 'rgba(65,255,157,.92)'; ctx.shadowBlur = 23;
-        ctx.strokeStyle = 'rgba(90,255,170,.54)'; ctx.lineWidth = 3.2; ctx.stroke(); ctx.restore();
-      }
-      sparkles.forEach((s) => {
-        const twinkle = .18 + (Math.sin(now * .0032 * s.drift + s.phase) + 1) * .31;
-        const x = (s.x + now * .006 * s.drift) % width, y = s.y + Math.sin(now * .0008 + s.phase) * 7, r = s.size * (.72 + twinkle);
-        ctx.save(); ctx.globalAlpha = twinkle; ctx.shadowColor = 'rgba(175,255,212,.95)'; ctx.shadowBlur = 12;
-        ctx.fillStyle = s.phase > 3 ? '#d7ffd0' : '#8dffc2';
-        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-        if (twinkle > .39) { ctx.strokeStyle = 'rgba(205,255,220,.72)'; ctx.lineWidth = .75; ctx.beginPath(); ctx.moveTo(x-r*2.3,y); ctx.lineTo(x+r*2.3,y); ctx.moveTo(x,y-r*2.3); ctx.lineTo(x,y+r*2.3); ctx.stroke(); }
-        ctx.restore();
-      });
-    };
-    const animate = (now) => {
-      if (reduced.matches || document.visibilityState !== 'visible') { draw(now); return; }
-      if (now - previous > 50) { draw(now); previous = now; }
-      if (now - lastCandle > 900) {
-        lastCandle = now;
-        const tail = candles[candles.length - 1] || { close: height * .5 };
-        const open = tail.close;
-        const close = Math.max(height * .16, Math.min(height * .77, open + (Math.random() - .49) * Math.min(height * .055, 42)));
-        const wick = 9 + Math.random() * Math.min(height * .045, 32);
-        candles.push({ open, close, high: Math.max(height * .09, Math.min(open, close) - Math.random() * wick), low: Math.min(height * .84, Math.max(open, close) + Math.random() * wick), volume: .2 + Math.random() * .8 });
-        candles.shift();
-      }
-      frame = requestAnimationFrame(animate);
-    };
-    const useCanvasFallback = () => {
-      videoSuppressed = true;
-      video.pause();
-      videoPlaying = false;
-      document.body.classList.remove('video-background-active');
-      if (document.visibilityState === 'visible' && !reduced.matches) frame = requestAnimationFrame(animate);
-    };
     const startVideo = () => {
-      if (videoSuppressed || reduced.matches || document.visibilityState !== 'visible') return;
-      video.play().catch(() => { if (!videoSuppressed) frame = requestAnimationFrame(animate); });
+      if (saveData || reducedMotion.matches || document.visibilityState !== 'visible') return;
+      video.play().catch(() => {});
     };
-    resize(); window.addEventListener('resize', resize, { passive: true });
-    video.addEventListener('playing', () => {
-      videoPlaying = true;
-      if (!reduced.matches) { document.body.classList.add('video-background-active'); cancelAnimationFrame(frame); ctx.clearRect(0, 0, width, height); }
-    });
-    video.addEventListener('pause', () => { videoPlaying = false; });
-    video.addEventListener('error', () => {
-      document.body.classList.remove('video-background-active');
-      if (!reduced.matches && document.visibilityState === 'visible') frame = requestAnimationFrame(animate);
-    });
     document.addEventListener('visibilitychange', () => {
-      cancelAnimationFrame(frame);
       if (document.visibilityState !== 'visible') { video.pause(); return; }
-      if (!reduced.matches && !videoSuppressed) startVideo();
-      else if (!reduced.matches) frame = requestAnimationFrame(animate);
-      else if (document.visibilityState === 'visible') draw(performance.now());
+      startVideo();
     });
-    reduced.addEventListener?.('change', () => {
-      cancelAnimationFrame(frame);
-      if (reduced.matches) { video.pause(); document.body.classList.remove('video-background-active'); draw(performance.now()); }
+    // Ranking is a table-first view; stop decoding the large animated backdrop
+    // while it is open so the browser can spend its rendering budget on the UI.
+    document.addEventListener('sli-route-start', event => {
+      if (event.detail?.route === 'rankings') video.pause();
       else if (document.visibilityState === 'visible') startVideo();
     });
-    if (!reduced.matches && !saveData) {
-      // Let the dashboard's first render finish before decoding the large video.
+    if (!reducedMotion.matches && !saveData) {
+      // Let the dashboard render before decoding the background video.
       window.setTimeout(startVideo, 5000);
-      // If the page has a long main-thread task while the video is playing,
-      // switch to the lightweight animated canvas for the rest of this visit.
-      try {
-        const observer = new PerformanceObserver(list => {
-          if (videoPlaying && list.getEntries().some(entry => entry.duration >= 250)) {
-            observer.disconnect();
-            useCanvasFallback();
-          }
-        });
-        observer.observe({ entryTypes: ['longtask'] });
-      } catch (_) {}
-    } else if (!reduced.matches) frame = requestAnimationFrame(animate);
+    }
   }
 
   function addBrandAndNavigation() {
     const header=document.querySelector('.app-header');
-    if(header && !document.querySelector('.project-masthead')) header.insertAdjacentHTML('afterbegin','<div class="project-masthead"><span class="masthead-kicker">VI CẤU TRÚC THỊ TRƯỜNG · BẢNG ĐIỀU KHIỂN NGHIÊN CỨU</span><h1>Stock Liquidity Intelligence</h1><p>Đo lường và diễn giải thanh khoản niêm yết theo thời gian</p></div>');
+    if(header && !document.querySelector('.project-masthead')) header.insertAdjacentHTML('afterbegin','<div class="project-masthead"><span class="masthead-kicker">VI CẤU TRÚC THỊ TRƯỜNG · BẢNG ĐIỀU KHIỂN NGHIÊN CỨU</span><h1>Stock Liquidity Intelligence</h1><p>Đo lường và diễn giải thanh khoản niêm yết theo thời gian</p><p>Dành cho nhà đầu tư tự nghiên cứu thanh khoản; hỗ trợ quan sát, không đưa khuyến nghị mua bán.</p></div>');
     const nav=document.querySelector('.main-nav');
     if(nav && !document.querySelector('.swipe-hint')) nav.insertAdjacentHTML('afterend','<div class="swipe-hint">Vuốt ngang hoặc dùng phím Alt + ← / → để chuyển tab</div>');
     const overview=document.querySelector('#view-overview .content-grid');
@@ -282,12 +164,15 @@
     if(overviewHeading&&!document.querySelector('#overview-history-controls')){
       const controls=document.createElement('section');controls.id='overview-history-controls';controls.className='overview-history-controls';controls.setAttribute('aria-label','Bộ lọc Tổng quan');
       controls.innerHTML=`<label class="overview-board-field"><span>Sàn</span><select id="overview-board"><option value="ALL">Toàn thị trường</option><option value="HOSE">HOSE</option><option value="HNX">HNX</option><option value="UPCOM">UPCoM</option></select></label>
+        <div class="overview-source-group" role="group" aria-label="Cửa sổ biểu đồ snapshot"><span class="overview-source-label">Cửa sổ snapshot</span><button type="button" class="overview-source-button" data-overview-window-preset="30" aria-pressed="false">30 phút</button><button type="button" class="overview-source-button" data-overview-window-preset="60" aria-pressed="false">60 phút</button></div>
         <div class="overview-range-buttons" role="group" aria-label="Phạm vi phiên">
+          <span class="overview-range-label">Phạm vi OHLC / độ rộng</span>
           <button type="button" data-overview-range="latest"><span id="overview-latest-label">Phiên gần nhất</span></button>
           <button type="button" data-overview-range="5s">5 phiên</button><button type="button" data-overview-range="10s">10 phiên</button><button type="button" data-overview-range="20s">20 phiên</button><button type="button" data-overview-range="30s">30 phiên</button><button type="button" data-overview-range="all">Tất cả</button>
           <button type="button" id="overview-custom-toggle" aria-expanded="false" aria-controls="overview-custom-range-popover">Tùy chọn</button>
         </div>
         <span id="overview-custom-range-chip" class="overview-custom-range-chip" hidden><span></span><button type="button" id="overview-clear-custom" aria-label="Bỏ khoảng ngày tùy chọn">×</button></span>
+        <p id="overview-filter-note" class="overview-filter-note" role="status"></p>
         <button type="button" class="overview-filter-info" title="Sàn và phạm vi phiên lọc các biểu đồ OHLC/độ rộng. Cửa sổ phút được chỉnh ngay trên thẻ biểu đồ sổ lệnh." aria-label="Thông tin về bộ lọc Tổng quan">ⓘ</button>
         <div id="overview-custom-range-popover" class="overview-custom-range-popover" role="dialog" aria-labelledby="overview-custom-range-title" hidden>
           <div class="overview-custom-range-heading"><strong id="overview-custom-range-title">Chọn khoảng ngày</strong><button type="button" id="overview-custom-cancel" aria-label="Đóng">×</button></div>
@@ -326,12 +211,10 @@
       updateOverviewFilterPresentation();
     }
     if(overview && !document.querySelector('#market-turnover-chart')) overview.insertAdjacentHTML('afterbegin',
-      '<article class="panel panel-wide market-turnover-panel"><div class="panel-heading"><div><h2>Bối cảnh thị trường · OHLC ngày SSI</h2><p>Dữ liệu giá theo ngày, không phải thanh khoản sổ lệnh.</p></div><div class="chart-header-actions"><button type="button" class="button button-secondary" data-load-turnover-history>Xem dữ liệu OHLC</button><div class="turnover-metric-switch" role="group" aria-label="Chỉ số hiển thị"><button type="button" class="active" aria-pressed="true" data-turnover-metric="value">Giá trị khớp</button><button type="button" aria-pressed="false" data-turnover-metric="volume">Khối lượng</button></div></div></div><div id="market-turnover-kpis" class="turnover-kpis"></div><div class="turnover-legend"><span><i class="normal"></i>Phiên thường</span><span><i class="spike"></i>Phiên đột biến (từ 1,4 lần trung bình 20 phiên)</span><span><i class="average"></i>Trung bình 20 phiên</span></div><div id="market-turnover-chart" class="market-turnover-chart" role="img" aria-label="Biểu đồ giá trị giao dịch toàn thị trường theo phiên"></div><p id="market-turnover-note" class="analysis-note"></p></article>');
+      '<article class="panel panel-wide market-turnover-panel"><div class="panel-heading"><div><h2>Bối cảnh thị trường · OHLC ngày SSI</h2><p>Dữ liệu giá theo ngày, không phải thanh khoản sổ lệnh.</p></div><div class="chart-header-actions"><button type="button" class="button button-secondary" data-load-turnover-history>Xem dữ liệu OHLC</button><div class="turnover-metric-switch" role="group" aria-label="Chỉ số hiển thị"><button type="button" class="active" aria-pressed="true" data-turnover-metric="value">Giá trị khớp</button><button type="button" aria-pressed="false" data-turnover-metric="volume">Khối lượng</button></div></div></div><div id="market-turnover-kpis" class="turnover-kpis"></div><div class="turnover-legend"><span><i class="normal"></i>Phiên thường</span><span><i class="spike"></i>Phiên đột biến (>P95 của 20 phiên trước; cần đủ mẫu)</span><span><i class="average"></i>Trung bình 20 phiên</span></div><div id="market-turnover-chart" class="market-turnover-chart" role="img" aria-label="Biểu đồ giá trị giao dịch toàn thị trường theo phiên"></div><p id="market-turnover-note" class="analysis-note"></p></article>');
     const turnoverHeading=document.querySelector('#market-turnover-chart')?.closest('.panel')?.querySelector('.panel-heading');if(turnoverHeading&&!turnoverHeading.querySelector('[data-filter-scope="ohlc"]')){const scope=document.createElement('span');scope.className='overview-filter-scope';scope.dataset.filterScope='ohlc';const actions=turnoverHeading.querySelector('.chart-header-actions');if(actions)actions.appendChild(scope);else turnoverHeading.appendChild(scope);}
-    if(overview && !document.querySelector('#historical-price-chart')) overview.insertAdjacentHTML('afterbegin',
-      '<article class="panel panel-wide"><div class="panel-heading"><div><h2>Danh mục cổ phiếu và giá lịch sử (SSI)</h2><p>Cổ phiếu thường trên HOSE, HNX và UPCoM · lịch sử đồng bộ dần từ SSI</p></div><span class="chip">SSI · DỮ LIỆU THẬT</span></div><div class="history-controls"><label>Tìm mã hoặc tên doanh nghiệp<input id="history-symbol-search" type="search" placeholder="Ví dụ: FPT hoặc ABB"></label><span id="history-progress" class="chip">Đang tải danh mục SSI…</span></div><div id="historical-price-summary" class="historical-price-summary"></div><section class="live-trades-section"><div class="panel-heading"><div><h3>Khớp lệnh mới nhất từ SSI FastConnect</h3><p>Giá và khối lượng giao dịch đã khớp (TradeMessage), tách biệt với lượng đang chờ mua/bán trong sổ lệnh.</p></div><span id="live-trades-updated" class="chip">Đang chờ dữ liệu khớp lệnh…</span></div><div id="live-trade-tape"></div><p class="analysis-note">“KL khớp” là khối lượng của message giao dịch; “Tổng KL SSI báo” là trường total_volume của SSI. Dữ liệu cập nhật theo message, không phải OHLC lịch sử.</p></section><h3 id="history-chart-heading" class="history-chart-heading">Độ rộng thị trường SSI · số mã tăng / giảm theo phiên</h3><div id="historical-price-chart" class="chart-box"></div><div class="history-pagination"><button id="history-prev" class="button button-secondary" type="button">← Trang trước</button><span id="history-page-status"></span><button id="history-next" class="button button-secondary" type="button">Trang sau →</button></div><p id="historical-price-note" class="analysis-note">Giá đóng cửa là giá lịch sử SSI, không phải báo giá realtime hay dữ liệu sổ lệnh.</p></article>');
-    const historyHeading=document.querySelector('#history-chart-heading');
-    if(historyHeading&&!document.querySelector('#history-range-controls'))historyHeading.insertAdjacentHTML('afterend','<div id="history-range-controls" class="history-range-controls" hidden><div class="history-range-presets" role="group" aria-label="Khoảng thời gian lịch sử OHLC"><button type="button" data-history-range="10s">10 phiên</button><button type="button" data-history-range="20s">20 phiên</button><button type="button" data-history-range="30s">30 phiên</button><button type="button" data-history-range="all">Tất cả</button></div><label>Từ ngày<input id="history-from-date" type="date"></label><label>Đến ngày<input id="history-to-date" type="date"></label><button id="history-apply-dates" class="button button-secondary" type="button">Áp dụng</button></div>');
+    if(overview && !document.querySelector('#historical-price-panel')) overview.insertAdjacentHTML('afterbegin',
+      '<article id="historical-price-panel" class="panel overview-historical-stock-panel"><div class="panel-heading"><div><h2>Giá lịch sử SSI theo mã</h2><p>OHLC ngày đã lưu · chọn mã để xem các phiên giao dịch</p></div><span class="chip">SSI · DỮ LIỆU THẬT</span></div><div class="history-controls"><label>Tìm mã hoặc tên doanh nghiệp<input id="history-symbol-search" type="search" placeholder="Ví dụ: FPT hoặc ABB"></label><span id="history-progress" class="chip">Đang tải danh mục SSI…</span></div><div id="historical-price-summary" class="historical-price-summary"></div><div class="history-pagination"><button id="history-prev" class="button button-secondary" type="button">← Trang trước</button><span id="history-page-status"></span><button id="history-next" class="button button-secondary" type="button">Trang sau →</button></div><p id="historical-price-note" class="analysis-note">Giá đóng cửa là giá lịch sử SSI, không phải báo giá realtime hay dữ liệu sổ lệnh.</p></article><article id="live-trades-panel" class="panel panel-wide live-trades-panel"><div class="panel-heading"><div><h2>Khớp lệnh mới nhất từ SSI FastConnect</h2><p>Giá và khối lượng giao dịch đã khớp (TradeMessage), tách biệt với lượng đang chờ mua/bán trong sổ lệnh.</p></div><span id="live-trades-updated" class="chip">Đang chờ dữ liệu khớp lệnh…</span></div><div id="live-trade-tape"></div><p class="analysis-note">“KL khớp” là khối lượng của message giao dịch; “Tổng KL SSI báo” là trường total_volume của SSI. Dữ liệu cập nhật theo message, không phải OHLC lịch sử.</p></article>');
     const overviewKpis=document.querySelector('#view-overview .kpi-grid');if(overviewKpis&&!document.querySelector('#overview-data-context'))overviewKpis.insertAdjacentHTML('afterend','<div id="overview-data-context" class="data-context" role="status"></div>');
     if(overview && !document.querySelector('#imbalance-chart')) overview.insertAdjacentHTML('beforeend',
       '<article class="panel"><div class="panel-heading"><div><h2>Cân bằng khối lượng mua / bán (bid / ask)</h2><p>Mất cân bằng khối lượng chờ (queue imbalance) từ −1 đến +1</p></div></div><div id="imbalance-chart" class="chart-box chart-short"></div><p id="imbalance-reading" class="analysis-note"></p></article>'+
@@ -340,11 +223,11 @@
     if(overview && !document.querySelector('#liquidity-map')) overview.insertAdjacentHTML('beforeend',
       '<article class="panel panel-wide liquidity-map-panel"><div class="panel-heading"><div><h2>Bản đồ thanh khoản</h2><p>So sánh spread và độ sâu sổ lệnh theo mã cổ phiếu</p></div><span class="chip">SO SÁNH TƯƠNG ĐỐI</span></div><div class="liquidity-map-toolbar"><label>Tìm mã cổ phiếu<input id="liquidity-map-search" type="search" placeholder="Nhập mã, ví dụ FPT" autocomplete="off"></label><button type="button" class="button button-secondary" data-map-zoom>Phóng to</button><button type="button" class="button button-secondary" data-map-reset>Đặt lại</button><details class="liquidity-map-info"><summary aria-label="Thông tin biểu đồ" title="Cách đọc biểu đồ">ⓘ</summary><p>Spread thấp hơn thường thuận lợi hơn về chi phí theo báo giá; độ sâu cao hơn cho thấy giá trị niêm yết ba mức đầu lớn hơn. Vạch đứt là trung vị của nhóm đang chọn. Đây là so sánh tương đối, không phải dự báo hay điểm thanh khoản tổng hợp. Giá trong chú giải là giá khớp gần nhất SSI lưu được.</p></details></div><div id="liquidity-map-legend" class="liquidity-map-legend" aria-label="Lọc nhóm mã"></div><div class="liquidity-map-layout"><div id="liquidity-map" class="chart-box liquidity-map-canvas"></div><aside id="liquidity-map-highlights" class="liquidity-map-highlights"></aside></div><p id="liquidity-map-note" class="analysis-note liquidity-map-note"></p><div id="liquidity-map-modal" class="liquidity-map-modal" hidden><section class="liquidity-map-modal-card" role="dialog" aria-modal="true" aria-label="Bản đồ thanh khoản phóng to"><div class="liquidity-map-modal-heading"><h2>Bản đồ thanh khoản</h2><button type="button" class="button button-secondary" data-map-close>Đóng</button></div><div id="liquidity-map-expanded" class="chart-box liquidity-map-canvas"></div></section></div></article>');    if(overview&&!document.querySelector('#overview-market-data')){
       const details=document.createElement('details');details.id='overview-market-data';details.className='overview-market-data';
-      details.innerHTML='<summary>Dữ liệu giá lịch sử và giao dịch khớp từ SSI</summary><div class="overview-market-data-content"></div>';
+      details.innerHTML='<summary>Khớp lệnh SSI mới nhất</summary><div class="overview-market-data-content"></div>';
       const content=details.querySelector('.overview-market-data-content');
-      const panels=['#historical-price-chart','#spread-compare','#coverage-chart'].map(id=>document.querySelector(id)?.closest('.panel')).filter(Boolean);
-      if(panels.length){overview.after(details);for(const panel of panels)content.appendChild(panel);}
-      details.addEventListener('toggle',()=>{if(details.open)historicalPriceChart(document.querySelector('#overview-symbol')?.value||'__all__',10000);});
+      const tradesPanel=document.querySelector('#live-trades-panel');
+      if(tradesPanel){overview.after(details);content.appendChild(tradesPanel);}
+      details.addEventListener('toggle',()=>{if(details.open)loadTradeTape();});
     }
     const detail=document.querySelector('#view-detail .kpi-grid');
     if(detail && !document.querySelector('#company-profile')) detail.insertAdjacentHTML('beforebegin','<article id="company-profile" class="company-profile"><div><span class="eyebrow">DOANH NGHIỆP ĐANG CHỌN</span><h2>—</h2><p></p></div><span class="company-sector"></span><button type="button" class="button button-secondary" data-quick-watch-current>＋ Thêm vào danh mục</button></article><article id="detail-analysis" class="analysis-panel"></article>');
@@ -356,13 +239,105 @@
     if(formula){const disclosure=document.createElement('details'),heading=formula.querySelector('h3');disclosure.className='bookwalk-formula';disclosure.innerHTML=`<summary>${esc(heading?.textContent||'Cách tính')}</summary>${[...formula.children].filter(child=>child!==heading).map(child=>child.outerHTML).join('')}`;formula.replaceWith(disclosure);}
     const detailSpreadPanel=document.querySelector('#detail-spread-chart')?.closest('.panel');
     if(detailSpreadPanel&&!document.querySelector('#detail-history-range-controls')){detailSpreadPanel.querySelector('.panel-heading')?.insertAdjacentHTML('afterend','<div id="detail-history-range-controls" class="history-range-controls"><div class="history-range-presets" role="group" aria-label="Khoảng lịch sử spread"><button type="button" data-detail-range="10s">10 phiên</button><button type="button" data-detail-range="20s">20 phiên</button><button type="button" data-detail-range="30s">30 phiên</button><button type="button" data-detail-range="all">Tất cả</button></div><label>Từ ngày<input id="detail-history-from" type="date"></label><label>Đến ngày<input id="detail-history-to" type="date"></label><button id="detail-history-apply" class="button button-secondary" type="button">Áp dụng</button><small>Spread chỉ có trong giai đoạn SSI đã lưu quote; ngày được lấy theo lịch sử OHLC SSI.</small></div>');void loadOverviewDateBounds().then(()=>setDetailRange('30s'));}
+    arrangeDetailWorkspace();
     const methodology=document.querySelector('#view-methodology .content-grid');
     if(methodology && !document.querySelector('#quality-summary')){const quality=document.createElement('article');quality.className='panel panel-wide methodology-quality';quality.innerHTML='<div class="panel-heading"><div><p class="eyebrow">KIỂM TRA DỮ LIỆU</p><h2>Chất lượng và lịch sử bộ thu thập dữ liệu (collector)</h2><p>Đếm ảnh chụp dữ liệu (snapshot) đã lưu và các lần chạy nhận dữ liệu.</p></div><span class="method-icon" aria-hidden="true">◉</span></div><div id="quality-summary" class="kpi-grid"></div><div id="collector-runs"></div>';const methodPanel=methodology.querySelector('#method-content')?.closest('.panel');if(methodPanel)methodPanel.before(quality);else methodology.appendChild(quality);}
     const methodHeading=document.querySelector('#view-methodology .page-heading');
     if(methodHeading&&!document.querySelector('#methodology-hero'))methodHeading.insertAdjacentHTML('afterend','<article id="methodology-hero" class="methodology-hero"><div class="methodology-hero-mark" aria-hidden="true">↗</div><div><p class="eyebrow">NGUỒN DỮ LIỆU</p><h2>Biết dữ liệu đến từ đâu trước khi đọc chỉ số</h2><p id="methodology-source">SSI FastConnect · kênh báo giá (quote) → máy chủ kiểm tra và lưu ảnh chụp dữ liệu (snapshot) → bảng tổng quan tính toán, biểu đồ và cảnh báo.</p><div class="method-pills"><span>Mô phỏng (DEMO) = dữ liệu tổng hợp</span><span>Trực tiếp (LIVE) = bộ thu thập đã nhận dữ liệu</span><span>Giao diện không tự mở kết nối WebSocket</span></div></div></article>');
     methodology?.classList.add('methodology-grid');
-    const alerts=document.querySelector('#view-alerts .page-heading');
-    if(alerts && !document.querySelector('#alert-explainer')) alerts.insertAdjacentHTML('afterend','<div id="alert-explainer" class="alert-explainer"><h2>Diễn giải giám sát</h2><p>Cảnh báo được cập nhật cùng ảnh chụp dữ liệu mới (snapshot). Mỗi cảnh báo cần đọc kèm mã, chỉ số, ngưỡng tham chiếu, số mẫu trong mốc tham chiếu (baseline) và thời điểm. Đây là tín hiệu bất thường thống kê, không phải khuyến nghị giao dịch.</p><div id="alert-live-counts"></div></div>');
+    arrangeOverviewCharts();
+  }
+
+  function arrangeOverviewCharts(){
+    const view=document.querySelector('#view-overview'),context=document.querySelector('#overview-data-context');
+    if(!view||view.querySelector('#overview-live-charts'))return;
+    const live=document.createElement('section');live.id='overview-live-charts';live.className='overview-chart-section';
+    live.innerHTML='<div class="overview-section-heading"><h2>Theo dõi thị trường trong phiên</h2><p>Thanh khoản thị trường và xếp hạng spread từ SSI; ngoài phiên hiển thị dữ liệu đã lưu gần nhất.</p></div><div class="overview-live-grid"></div>';
+    const history=document.createElement('section');history.id='overview-saved-charts';history.className='overview-chart-section';
+    history.innerHTML='<div class="overview-section-heading"><h2>Theo dõi phiên lịch sử gần nhất</h2><p>Các biểu đồ và bảng dùng dữ liệu SSI đã lưu; chọn mục để xem tại đây.</p></div><div class="overview-chart-tabs" role="tablist" aria-label="Chọn dữ liệu phiên đã lưu"><button type="button" role="tab" id="overview-tab-depth" aria-controls="overview-panel-depth" aria-selected="false" tabindex="-1" data-overview-saved-tab="depth">Độ sâu sổ lệnh</button><button type="button" role="tab" id="overview-tab-spread" aria-controls="overview-panel-spread" aria-selected="true" tabindex="0" data-overview-saved-tab="spread">Spread</button><button type="button" role="tab" id="overview-tab-breadth" aria-controls="overview-panel-breadth" aria-selected="false" tabindex="-1" data-overview-saved-tab="breadth">Độ rộng tăng – giảm</button><button type="button" role="tab" id="overview-tab-turnover" aria-controls="overview-panel-turnover" aria-selected="false" tabindex="-1" data-overview-saved-tab="turnover">Bối cảnh OHLC</button><button type="button" role="tab" id="overview-tab-market-history" aria-controls="overview-panel-market-history" aria-selected="false" tabindex="-1" data-overview-saved-tab="market-history">Giá & mã nổi bật</button><button type="button" role="tab" id="overview-tab-map" aria-controls="overview-panel-map" aria-selected="false" tabindex="-1" data-overview-saved-tab="map">Bản đồ thanh khoản</button></div><div class="overview-saved-grid"></div>';
+    const liveGrid=live.querySelector('.overview-live-grid'),savedGrid=history.querySelector('.overview-saved-grid');
+    const panelFor=selector=>document.querySelector(selector)?.closest('.panel');
+    const livePanels=[panelFor('#overview-ranking'),panelFor('#market-liquidity-chart')];
+    const savedPanels=[panelFor('#spread-chart'),panelFor('#depth-chart'),panelFor('#imbalance-chart'),panelFor('#market-turnover-chart'),panelFor('#liquidity-map')];
+    const anchor=context||view.querySelector('.kpi-grid.overview-liquidity-kpis');
+    if(anchor)anchor.insertAdjacentElement('afterend',live);else view.prepend(live);
+    live.insertAdjacentElement('afterend',history);
+    livePanels.forEach(panel=>{if(!panel)return;panel.classList.add('overview-live-card');liveGrid.appendChild(panel);});
+    const savedKeys=['spread','depth','breadth','turnover','map'];
+    savedPanels.forEach((panel,index)=>{if(!panel)return;const key=savedKeys[index],panelId=`overview-panel-${key}`;panel.classList.add('overview-tab-panel','overview-saved-card');panel.id=panelId;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',`overview-tab-${key}`);panel.dataset.overviewChartPanel=key;panel.hidden=key!=='spread';savedGrid.appendChild(panel);});
+    const marketHistoryPanel=document.createElement('article');marketHistoryPanel.id='overview-panel-market-history';marketHistoryPanel.className='panel overview-tab-panel overview-saved-card overview-history-data-tab';marketHistoryPanel.setAttribute('role','tabpanel');marketHistoryPanel.setAttribute('aria-labelledby','overview-tab-market-history');marketHistoryPanel.dataset.overviewChartPanel='market-history';marketHistoryPanel.hidden=true;
+    const historyPricePanel=panelFor('#historical-price-panel'),leaderPanels=[panelFor('#spread-compare'),panelFor('#coverage-chart')].filter(Boolean);
+    if(historyPricePanel){marketHistoryPanel.appendChild(historyPricePanel);savedGrid.appendChild(marketHistoryPanel);}
+    leaderPanels.forEach(panel=>marketHistoryPanel.appendChild(panel));
+    const footnote=view.querySelector(':scope > .footnote');if(footnote)history.appendChild(footnote);
+    const oldGrid=view.querySelector(':scope > .content-grid');if(oldGrid&&!oldGrid.querySelector('.panel'))oldGrid.remove();
+  }
+
+  function arrangeDetailWorkspace(){
+    const view=document.querySelector('#view-detail'),grid=view?.querySelector('.content-grid');
+    if(!view||!grid||view.querySelector('#detail-workspace'))return;
+    const analysis=view.querySelector('#detail-analysis');
+    if(analysis&&!analysis.closest('.detail-analysis-disclosure')){
+      const disclosure=document.createElement('details');disclosure.className='detail-analysis-disclosure';
+      const summary=document.createElement('summary');summary.textContent='Phân tích nhanh và giới hạn';
+      analysis.before(disclosure);disclosure.append(summary,analysis);
+    }
+    const workspace=document.createElement('div');workspace.id='detail-workspace';workspace.className='detail-workspace';
+    workspace.innerHTML='<div class="detail-workspace-tabs" role="tablist" aria-label="Các nhóm thông tin cổ phiếu"><button type="button" role="tab" id="detail-tab-summary" aria-controls="detail-pane-summary" aria-selected="true" tabindex="0" data-detail-tab="summary">Tổng quan</button><button type="button" role="tab" id="detail-tab-charts" aria-controls="detail-pane-charts" aria-selected="false" tabindex="-1" data-detail-tab="charts">Biểu đồ thanh khoản</button><button type="button" role="tab" id="detail-tab-book" aria-controls="detail-pane-book" aria-selected="false" tabindex="-1" data-detail-tab="book">Sổ lệnh & mô phỏng</button><button type="button" role="tab" id="detail-tab-history" aria-controls="detail-pane-history" aria-selected="false" tabindex="-1" data-detail-tab="history">Lịch sử & cảnh báo</button></div><div class="detail-workspace-panes"><section class="detail-workspace-pane detail-summary-pane" id="detail-pane-summary" role="tabpanel" aria-labelledby="detail-tab-summary" data-detail-pane="summary"></section><section class="detail-workspace-pane" id="detail-pane-charts" role="tabpanel" aria-labelledby="detail-tab-charts" data-detail-pane="charts" hidden></section><section class="detail-workspace-pane" id="detail-pane-book" role="tabpanel" aria-labelledby="detail-tab-book" data-detail-pane="book" hidden></section><section class="detail-workspace-pane" id="detail-pane-history" role="tabpanel" aria-labelledby="detail-tab-history" data-detail-pane="history" hidden></section></div>';
+    const destinations={
+      summary:['#company-profile','.detail-analysis-disclosure','.kpi-grid'],
+      charts:['#detail-spread-chart','#detail-depth-chart'],
+      book:['#orderbook','#bookwalk-panel'],
+      history:['#detail-alerts','.detail-history']
+    };
+    // Resolve and retain the existing content before replacing its parent grid.
+    // Querying after grid.replaceWith() would lose access to every child panel.
+    const destinationNodes=Object.fromEntries(Object.entries(destinations).map(([key,selectors])=>[
+      key,selectors.map(selector=>view.querySelector(selector)?.closest('.panel,details.panel')||view.querySelector(selector)).filter(Boolean)
+    ]));
+    grid.replaceWith(workspace);
+    for(const [key,selectors] of Object.entries(destinations)){
+      const pane=workspace.querySelector(`[data-detail-pane="${key}"]`);
+      destinationNodes[key].forEach(node=>pane.appendChild(node));
+    }
+    workspace.addEventListener('click',event=>{const tab=event.target.closest('[data-detail-tab]');if(tab)setDetailWorkspaceTab(tab.dataset.detailTab,true);});
+    workspace.addEventListener('keydown',event=>{
+      const current=event.target.closest('[data-detail-tab]');if(!current)return;
+      const tabs=[...workspace.querySelectorAll('[data-detail-tab]')],index=tabs.indexOf(current);
+      const next=event.key==='ArrowRight'?tabs[(index+1)%tabs.length]:event.key==='ArrowLeft'?tabs[(index-1+tabs.length)%tabs.length]:event.key==='Home'?tabs[0]:event.key==='End'?tabs[tabs.length-1]:null;
+      if(next){event.preventDefault();setDetailWorkspaceTab(next.dataset.detailTab,true);next.focus();}
+    });
+    const requestedTab=new URLSearchParams(location.search).get('detailTab');
+    setDetailWorkspaceTab(requestedTab==='overview'?'charts':requestedTab||'summary',false);
+  }
+
+  function setDetailWorkspaceTab(value,updateUrl=true){
+    const allowed=['summary','charts','book','history'],active=allowed.includes(value)?value:'summary';
+    document.querySelectorAll('#detail-workspace [data-detail-tab]').forEach(tab=>{const selected=tab.dataset.detailTab===active;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;});
+    document.querySelectorAll('#detail-workspace [data-detail-pane]').forEach(pane=>{pane.hidden=pane.dataset.detailPane!==active;});
+    if(updateUrl){const url=new URL(location.href);url.searchParams.set('detailTab',active);history.replaceState(null,'',url);}
+  }
+
+  function bindOverviewChartTabs(){
+    const activate=tab=>{
+      const key=tab?.dataset.overviewSavedTab;if(!key)return;
+      document.querySelectorAll('[data-overview-saved-tab]').forEach(button=>{const active=button===tab;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;});
+      document.querySelectorAll('#overview-saved-charts [data-overview-chart-panel]').forEach(panel=>{panel.hidden=panel.dataset.overviewChartPanel!==key;});
+      const status=overviewDataStore.status||state.status||window.MarketClock?.get?.()||{};
+      const windowMinutes=Number(document.querySelector('#overview-limit')?.value||overviewDataStore.filters.chartWindow||60);
+      if(key==='depth')void loadOverviewDepth(windowMinutes);
+      if(key==='map')void loadResearchPanels(null,windowMinutes,status,{map:true});
+      if(key==='breadth')void loadSavedMarketBreadthChart(status);
+      if(key==='turnover'){turnoverHistoryRequested=true;void loadMarketTurnover();}
+      if(key==='market-history'){void historicalPriceChart(document.querySelector('#overview-symbol')?.value||'__all__',500);void loadSavedOhlcLeaders(status);}
+    };
+    document.addEventListener('click',event=>{const tab=event.target?.closest?.('[data-overview-saved-tab]');if(tab)activate(tab);});
+    document.addEventListener('keydown',event=>{
+      const current=event.target?.closest?.('[data-overview-saved-tab]');if(!current)return;
+      const tabs=[...document.querySelectorAll('[data-overview-saved-tab]')],index=tabs.indexOf(current);let next=index;
+      if(event.key==='ArrowRight')next=(index+1)%tabs.length;else if(event.key==='ArrowLeft')next=(index-1+tabs.length)%tabs.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=tabs.length-1;else return;
+      event.preventDefault();tabs[next]?.focus();activate(tabs[next]);
+    });
   }
 
   function formatVnDate(raw){return window.formatVnDate?window.formatVnDate(raw):String(raw||'—');}
@@ -480,7 +455,11 @@
   function ensureLiquidityMapTooltip(){if(!liquidityMapState.tooltip){const el=document.createElement('div');el.className='liquidity-map-tooltip';el.setAttribute('role','status');el.setAttribute('aria-live','polite');document.body.appendChild(el);liquidityMapState.tooltip=el;}return liquidityMapState.tooltip;}
   function showLiquidityMapTooltip(point,event){const tip=ensureLiquidityMapTooltip(),price=point.price==null?'Chưa có giá SSI':`${num(point.price,2)} đ`,priceLabel=point.price_source==='trade'?'Giá khớp gần nhất SSI':'Giá quote SSI',priceTime=point.price_as_of?` · ${esc(point.price_as_of)}`:'',tick=point.tick_size==null?'—':`${num(point.tick_size,4)} đ`,ticks=point.median_spread_ticks==null?'—':num(point.median_spread_ticks,2),depth=point.median_total_depth_value==null?'—':`${num(point.median_total_depth_value,0)} đ × cổ phiếu`;tip.innerHTML=`<strong>${esc(point.symbol)}${point.name?` · ${esc(point.name)}`:''}</strong><div>Sàn: ${esc(point.exchange||'Chưa có thông tin')}</div><div>${priceLabel}: ${price}${priceTime}</div><div>Bước giá: ${tick}</div><div>Spread trung vị: ${num(point.median_spread_bps,2)} bps · ${ticks} bước giá</div><div>Độ sâu top 3: ${depth}</div><div>Số bar: ${num(point.n_bars??point.sample_count,0)}</div>`;tip.classList.add('visible');const pad=14,rect=tip.getBoundingClientRect();tip.style.left=`${Math.max(8,Math.min(event.clientX+pad,innerWidth-rect.width-8))}px`;tip.style.top=`${Math.max(8,Math.min(event.clientY+pad,innerHeight-rect.height-8))}px`;}  function hideLiquidityMapTooltip(){liquidityMapState.tooltip?.classList.remove('visible');}
   function nearestLiquidityPoint(event,root){const svg=root.querySelector('svg');if(!svg)return null;const rect=svg.getBoundingClientRect(),width=Number(svg.getAttribute('width'))||rect.width,height=Number(svg.getAttribute('height'))||rect.height,x=(event.clientX-rect.left)*width/rect.width,y=(event.clientY-rect.top)*height/rect.height;let best=null,distance=Infinity;for(const item of liquidityMapState.points){if(item.root!==root)continue;const d=Math.hypot(item.x-x,item.y-y);if(d<distance){distance=d;best=item;}}return best&&distance<=22?best:null;}
-  function openLiquiditySymbol(symbol){const ticker=mapSymbol(symbol),detail=document.querySelector('#detail-symbol');if(!detail||!ticker)return;detail.value=ticker;localStorage.setItem('sli-detail-symbol',ticker);const input=document.querySelector('#detail-symbol-search');if(input)input.value=ticker;const url=new URL(location.href);url.searchParams.set('symbol',ticker);history.replaceState(null,'',url);detail.dispatchEvent(new Event('change',{bubbles:true}));window.setRoute?.('detail');}
+  function openLiquiditySymbol(symbol){const ticker=mapSymbol(symbol),detail=document.querySelector('#detail-symbol');if(!detail||!ticker||!/^[A-Z0-9]{2,6}$/.test(ticker)||typeof window.setRoute!=='function')return false;setDetailSelectValue(ticker);localStorage.setItem('sli-detail-symbol',ticker);const input=document.querySelector('#detail-symbol-search');if(input)input.value=ticker;detailSearchDirty=false;const url=new URL(location.href);url.searchParams.set('symbol',ticker);history.replaceState(null,'',url);window.setRoute('detail');return true;}
+  // Capture the click before ranking widgets can stop propagation. This covers
+  // both the overview preview and the full rankings table (including rows that
+  // are replaced during filtering/pagination).
+  document.addEventListener('click',event=>{const button=event.target?.closest?.('#view-rankings .rank-symbol, #overview-ranking .rank-symbol');if(!button)return;event.preventDefault();event.stopImmediatePropagation();openLiquiditySymbol(button.dataset.symbol||button.textContent);},true);
   function renderLiquidityHighlights(points){const node=document.querySelector('#liquidity-map-highlights');if(!node)return;const groups=[['good','Nhóm thuận lợi'],['bad','Nhóm cần lưu ý'],['mixed','Nhóm hỗn hợp']];node.innerHTML=groups.map(([key,title])=>{let rows=points.filter(p=>liquidityMapGroup(p)===key);if(key==='good')rows.sort((a,b)=>Number(a.median_spread_bps)-Number(b.median_spread_bps)||Number(b.median_total_depth_value)-Number(a.median_total_depth_value));else if(key==='bad')rows.sort((a,b)=>Number(b.median_spread_bps)-Number(a.median_spread_bps));else rows.sort((a,b)=>Number(b.n_bars??b.sample_count)-Number(a.n_bars??a.sample_count));rows=rows.slice(0,5);return `<section class="liquidity-map-group-list"><h3>${title}</h3>${rows.length?rows.map(p=>`<button type="button" data-map-select="${esc(p.symbol)}" class="liquidity-map-row${liquidityMapState.selected===p.symbol?' selected':''}"><strong>${esc(p.symbol)}</strong><span>${num(p.median_spread_bps,1)} bps · ${num(p.median_total_depth_value/1e6,1)} tr</span></button>`).join(''):'<p>Chưa có mã đủ điều kiện.</p>'}</section>`;}).join('');}
   function mapNiceTicks(min,max){const values=[];const lo=Math.floor(Math.log10(Math.max(min,1e-6)))-1,hi=Math.ceil(Math.log10(Math.max(max,1e-6)))+1;for(let e=lo;e<=hi;e++)for(const m of [1,2,5])values.push(m*10**e);return [...new Set(values)].sort((a,b)=>a-b);}
   function makeLiquidityMapSvg(root,data){const allPoints=(data.points||[]).filter(p=>Number.isFinite(Number(p.median_spread_bps))&&Number(p.median_total_depth_value)>0),points=allPoints.length<=500?allPoints:Array.from({length:500},(_,i)=>allPoints[Math.round(i*(allPoints.length-1)/499)]);const width=Math.max(320,Math.floor(root.clientWidth)),height=Math.max(360,Math.floor(root.clientHeight));if(!points.length){root.innerHTML='<div class="liquidity-map-empty">Chưa có đủ dữ liệu hợp lệ để vẽ bản đồ thanh khoản.</div>';return;}const compact=width<520,L=compact?58:82,R=20,T=58,B=compact?100:88,plotW=width-L-R,plotH=height-T-B,spreads=allPoints.map(p=>Math.max(Number(p.median_spread_bps)||0,.01)),depths=allPoints.map(p=>Number(p.median_total_depth_value)),minS=Math.min(...spreads),maxS=Math.max(...spreads),minD=Math.min(...depths),maxD=Math.max(...depths),xTicksAll=mapNiceTicks(minS,maxS),yTicksAll=mapNiceTicks(minD,maxD),lowerX=xTicksAll.filter(v=>v<minS),upperX=xTicksAll.filter(v=>v>maxS),lowerY=yTicksAll.filter(v=>v<minD),upperY=yTicksAll.filter(v=>v>maxD),xMin=lowerX.slice(-1)[0]||minS/2,xMax=upperX[0]||maxS*2,yMin=lowerY.slice(-1)[0]||minD/2,yMax=upperY[0]||maxD*2;const lx0=Math.log10(Math.max(xMin,.001)),lx1=Math.log10(Math.max(xMax,xMin*1.01)),ly0=Math.log10(Math.max(yMin,.001)),ly1=Math.log10(Math.max(yMax,yMin*1.01)),xAt=v=>L+(Math.log10(Math.max(Number(v)||.01,xMin))-lx0)/(lx1-lx0)*plotW,yAt=v=>T+(ly1-Math.log10(Math.max(Number(v)||.01,yMin)))/(ly1-ly0)*plotH,medianSpread=Number(data.spread_median)||0,medianDepth=Number(data.depth_median)||0,midX=xAt(Math.max(medianSpread,xMin)),midY=yAt(Math.max(medianDepth,yMin));let svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" role="img" aria-label="Biểu đồ spread và độ sâu sổ lệnh cổ phiếu">`;svg+=`<rect x="${L}" y="${T}" width="${Math.max(0,midX-L)}" height="${Math.max(0,midY-T)}" fill="#e5f4e9"/><rect x="${midX}" y="${midY}" width="${Math.max(0,width-R-midX)}" height="${Math.max(0,height-B-midY)}" fill="#fbe9e7"/>`;
@@ -507,8 +486,8 @@
     svg+=`<text x="${L+px/2}" y="${H-8}" text-anchor="middle" fill="#40594a" font-size="11">Thay đổi đóng cửa so với phiên trước (%) · trục X</text><text x="14" y="${T-9}" fill="#40594a" font-size="10">Giá trị giao dịch (tỷ đồng) · trục Y</text></svg>`;
     node.innerHTML=svg;if(note)note.textContent='Mỗi điểm là một mã trong top 25 mã theo giá trị giao dịch OHLC ngày SSI, không phải toàn bộ danh sách. X là phần trăm thay đổi đóng cửa; Y là giá trị giao dịch (tỷ đồng). Xanh tăng, đỏ giảm; không biểu thị độ sâu sổ lệnh.';
   }
-  let liquidityMapCache=null,liquidityMapFetchedAt=0,liquidityMapRequest=null,liquidityMapCacheKey='';
-  document.addEventListener('sli-market-data-changed',()=>{marketHistoryCache=null;marketHistoryFetchedAt=0;marketHistoryCacheKey='';liquidityMapCache=null;liquidityMapFetchedAt=0;spreadProfileCache.clear();marketLiquidityPayloadCache.clear();overviewDataStore.cache.clear();});
+  let liquidityMapCache=null,liquidityMapFetchedAt=0,liquidityMapRequest=null,liquidityMapRequestKey='',liquidityMapCacheKey='';
+  document.addEventListener('sli-market-data-changed',()=>{marketHistoryCache=null;marketHistoryFetchedAt=0;marketHistoryCacheKey='';savedLeadersCache=null;savedLeadersCacheKey='';savedLeadersFetchedAt=0;liquidityMapCache=null;liquidityMapFetchedAt=0;spreadProfileCache.clear();marketLiquidityPayloadCache.clear();overviewDataStore.cache.clear();});
   function renderMarketLiquidityChart(){
     const host=document.querySelector('#market-liquidity-chart'),data=marketLiquidityPayload;if(!host)return;
     if(!data?.points?.length){host.style.height='128px';host.style.minHeight='120px';host.innerHTML=`<div class="empty-state">${esc(data?.note||'Chưa có TradeMessage SSI đã lưu để vẽ thanh khoản.')}</div>`;marketLiquiditySignature='';return;}
@@ -573,41 +552,32 @@
     }finally{if(requestId===marketLiquidityRequest)host.removeAttribute('aria-busy');}
   }
 
-  async function loadResearchPanels(sharedProfile=null,windowMinutes=60,marketStatus=null){
+  async function loadResearchPanels(sharedProfile=null,windowMinutes=60,marketStatus=null,options={}){
     const mapNode=document.querySelector('#liquidity-map'),mapNote=document.querySelector('#liquidity-map-note');
     let profile=sharedProfile;
-    const range=overviewDateParams(),historyKey=`${range.from}|${range.to}|${range.board}`;
+    const range=overviewDateParams();
     const explicitHistory=overviewDataStore.filters.preset!=='latest';
     const mapPanel=mapNode?.closest('.panel'),mapTitle=mapPanel?.querySelector('.panel-heading h2'),mapDescription=mapPanel?.querySelector('.panel-heading p');
+    const completedDate=latestCompletedOverviewDate(marketStatus,overviewDataStore.bounds),mapWindow=Math.max(15,Math.min(390,Number(windowMinutes)||60)),mapQuery=explicitHistory?(range.query||''):`&session_date=${encodeURIComponent(completedDate||'')}`;
+    const mapCacheKey=explicitHistory?`${range.from}|${range.to}|${range.board}|history`:`${completedDate||''}|${range.board}|${mapWindow}`;
     if(mapTitle)mapTitle.textContent='Bản đồ thanh khoản';
-    if(mapDescription)mapDescription.textContent=explicitHistory?`Spread và độ sâu từ bar đã hoàn tất · ${range.from||'đầu dữ liệu'} đến ${range.to||'mới nhất'}`:'Spread và độ sâu từ bar đã hoàn tất · phiên gần nhất';
-    const completedDate=latestCompletedOverviewDate(marketStatus,overviewDataStore.bounds),latestSessionQuery=completedSessionQuery(completedDate),mapQuery=explicitHistory?(range.query||latestSessionQuery):latestSessionQuery;
-    const mapTask=(async()=>{try{
+    if(mapDescription)mapDescription.textContent=explicitHistory?`Spread và độ sâu từ bar đã hoàn tất · ${range.from||'đầu dữ liệu'} đến ${range.to||'mới nhất'}`:`Spread và độ sâu từ ${mapWindow} phút cuối của phiên gần nhất đã lưu`;
+    const mapTask=options.map?(async()=>{try{
       initLiquidityMap();
       if(!explicitHistory&&!completedDate){if(mapNode)mapNode.innerHTML='<div class="empty-state">Chưa xác định được phiên SSI đã hoàn tất gần nhất.</div>';return;}
       const mapRefreshMs=300000;
-      const refreshMap=!liquidityMapState.hovering&&(!liquidityMapCache||liquidityMapCacheKey!==historyKey||Date.now()-liquidityMapFetchedAt>mapRefreshMs);
+      const refreshMap=!liquidityMapState.hovering&&(!liquidityMapCache||liquidityMapCacheKey!==mapCacheKey||Date.now()-liquidityMapFetchedAt>mapRefreshMs);
       if(refreshMap){
-        if(!liquidityMapRequest){
+        if(!liquidityMapRequest||liquidityMapRequestKey!==mapCacheKey){
+          const requestKey=mapCacheKey;
           if(mapNode){mapNode.setAttribute('aria-busy','true');mapNode.innerHTML='<div class="liquidity-map-empty">Đang tải dữ liệu bản đồ SSI…</div>';}
-          liquidityMapRequest=call(`/api/liquidity-map?window_minutes=${Math.max(60,windowMinutes)}${mapQuery}`)
-            .then(data=>{liquidityMapCache=data;liquidityMapFetchedAt=Date.now();liquidityMapCacheKey=historyKey;return data;})
-            .finally(()=>{liquidityMapRequest=null;if(mapNode)mapNode.removeAttribute('aria-busy');});
+          const pending=call(`/api/liquidity-map?window_minutes=${mapWindow}${mapQuery}`)
+            .then(data=>{if(liquidityMapRequestKey===requestKey){liquidityMapCache=data;liquidityMapFetchedAt=Date.now();liquidityMapCacheKey=requestKey;}return data;})
+            .finally(()=>{if(liquidityMapRequest===pending){liquidityMapRequest=null;liquidityMapRequestKey='';if(mapNode)mapNode.removeAttribute('aria-busy');}});
+          liquidityMapRequest=pending;liquidityMapRequestKey=requestKey;
         }
         await liquidityMapRequest;
-        if(!explicitHistory&&!liquidityMapCache?.points?.length){
-          const bounds=overviewDataStore.bounds||await loadOverviewDateBounds();
-          const priorSessions=(bounds?.recent_sessions||[]).map(value=>String(value||'').slice(0,10)).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&value<=completedDate).slice(0,3);
-          if(priorSessions.length>1){
-            const fromDate=priorSessions[priorSessions.length-1],toDate=priorSessions[0];
-            const historicalMap=await call(`/api/liquidity-map?window_minutes=390&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}`);
-            if(historicalMap.points?.length){
-              historicalMap.history_fallback=true;historicalMap.history_from=fromDate;historicalMap.history_to=toDate;historicalMap.history_session_count=priorSessions.length;
-              liquidityMapCache=historicalMap;liquidityMapFetchedAt=Date.now();liquidityMapCacheKey=historyKey;
-              if(mapDescription)mapDescription.textContent=`Spread và độ sâu từ bar SSI đã lưu · ${formatVnDate(fromDate)}–${formatVnDate(toDate)} (${priorSessions.length} phiên)`;
-            }
-          }
-        }
+        if(liquidityMapCacheKey!==mapCacheKey)return;
       }
       if(liquidityMapCache.points?.length){if(refreshMap||!liquidityMapState.data)renderLiquidityMap(liquidityMapCache);}
       else{if(mapNode)mapNode.innerHTML='<div class="empty-state">Chưa có đủ mẫu để lập bản đồ. Cần ít nhất 30 bar đã hoàn tất và 200 snapshot trong cùng cửa sổ.</div>';if(mapNote)mapNote.textContent=`Đủ điều kiện: ${num(liquidityMapCache.eligible_symbols||0,0)} mã; tối thiểu ${num(liquidityMapCache.minimum_samples||0,0)} bar và ${num(liquidityMapCache.minimum_snapshots||0,0)} snapshot.`;}
@@ -615,13 +585,16 @@
       if(mapNode)mapNode.innerHTML=`<div class="empty-state research-retry"><span>Bản đồ thanh khoản chưa tải được. Các biểu đồ khác vẫn hoạt động.</span><button type="button" class="button button-secondary" data-retry-liquidity-map>Thử lại</button></div>`;
       if(mapNote)mapNote.textContent='Bản đồ dùng dữ liệu bar một phút đã hoàn tất và bị giới hạn theo cửa sổ thời gian để tránh truy vấn toàn bộ lịch sử.';
       liquidityMapFetchedAt=0;
-    }})();
+    }})():Promise.resolve();
+    // The saved-map tab is a standalone historical view. Do not fan out into
+    // unrelated OHLC, spread-profile, and market-turnover queries when it opens.
+    if(options.map){await mapTask;return;}
     const profileQuery=chartHistoryMode.spread?(range.query||latestSessionQuery):latestSessionQuery,selectedSymbol=document.querySelector('#overview-symbol')?.value||'__all__';
     const profileTask=profile?Promise.resolve(profile):completedDate||chartHistoryMode.spread?call(`/api/intraday-profile?window_minutes=390${profileQuery}${selectedSymbol!=='__all__'?'&symbol='+encodeURIComponent(selectedSymbol):''}`).catch(()=>({profile:[],note:'Chưa tải được các bar lịch sử đã hoàn tất.'})):Promise.resolve({profile:[],note:'Chưa xác định được phiên SSI đã hoàn tất gần nhất.'});
     const now=Date.now();
     const historyTask=(async()=>{if(!marketHistoryCache||marketHistoryCacheKey!==historyKey||now-marketHistoryFetchedAt>60000){try{
       if(explicitHistory){
-        const breadthData=await call(`/api/market-breadth?limit=10000${range.query}`),asOf=breadthData.latest_trading_date||range.to||'',asOfQuery=asOf?`&as_of=${encodeURIComponent(asOf)}`:'';
+        const breadthData=await call(`/api/market-breadth?limit=500${range.query}`),asOf=breadthData.latest_trading_date||range.to||'',asOfQuery=asOf?`&as_of=${encodeURIComponent(asOf)}`:'';
         const leadersData=await call(`/api/market-leaders?limit=25${asOfQuery}`);marketHistoryCache=[leadersData,breadthData];
       }else{
         const asOf=marketStatus?.latest_historical_date||range.to||'',asOfQuery=asOf?`&as_of=${encodeURIComponent(asOf)}`:'';
@@ -644,14 +617,44 @@
     const spreadRows=(profile?.profile||[]).map(point=>({minute:point.minute,spread_bps:point.median_spread_bps,sample_count:point.symbols_count})),spreadNode=document.querySelector('#spread-chart');
     if(spreadNode){overviewChartHeading('spread-chart',selectedSymbol==='__all__'?'Spread trung vị toàn bộ mã theo phút':`Spread theo phút · ${selectedSymbol}`,profileDescriptionText);lineChart(spreadNode,[{name:selectedSymbol==='__all__'?'Trung vị giữa các mã':'Mã '+selectedSymbol,rows:spreadRows,color:'#008A45'}],'spread_bps','Spread trung vị (điểm cơ bản, bps)');setChartNote('spread-chart',`Nguồn SSI · ${profileDescriptionText}. Số mã tham gia hiển thị khi rê chuột.`);}
   }
+  async function loadSavedOhlcLeaders(status=overviewDataStore.status||state.status||{}){
+    const turnoverNode=document.querySelector('#spread-compare'),moversNode=document.querySelector('#coverage-chart');if(!turnoverNode||!moversNode)return;
+    const range=overviewDateParams(),explicitHistory=overviewDataStore.filters.preset!=='latest',asOf=explicitHistory?(range.to||''):latestCompletedOverviewDate(status,overviewDataStore.bounds),key=`${asOf}|${range.board||'ALL'}`;
+    try{
+      let data=savedLeadersCache;
+      if(!data||savedLeadersCacheKey!==key||Date.now()-savedLeadersFetchedAt>60000){const query=new URLSearchParams({limit:'25'});if(asOf)query.set('as_of',asOf);if(range.board&&range.board!=='ALL')query.set('board',range.board);data=await call(`/api/market-leaders?${query.toString()}`);savedLeadersCache=data;savedLeadersCacheKey=key;savedLeadersFetchedAt=Date.now();}
+      const rows=data.rows||[],date=data.latest_trading_date||data.as_of_date||asOf,label=date?formatVnDate(date):'chưa có ngày dữ liệu';
+      bars(turnoverNode,rows.slice(0,10).map(row=>({...row,turnover_bil:Number(row.traded_value||0)/1e9})),'symbol','turnover_bil','#008A45',value=>num(value,2)+' tỷ đồng');
+      bars(moversNode,[...rows].sort((a,b)=>Number(b.change_pct)-Number(a.change_pct)).slice(0,5).concat([...rows].sort((a,b)=>Number(a.change_pct)-Number(b.change_pct)).slice(0,5)),'symbol','change_pct','#68A92E',value=>num(value,2)+'%');
+      const turnoverSubtitle=document.querySelector('#turnover-ranking-subtitle');if(turnoverSubtitle)turnoverSubtitle.textContent=`Phiên OHLC SSI gần nhất: ${label} · sắp xếp theo giá trị khớp`;
+      const turnoverNote=document.querySelector('#turnover-chart-note');if(turnoverNote)turnoverNote.textContent=`Nguồn OHLC SSI · phiên ${label} · 10 mã dẫn đầu theo giá trị giao dịch.`;
+      const moversSubtitle=document.querySelector('#movers-ranking-subtitle');if(moversSubtitle)moversSubtitle.textContent=`Phiên OHLC SSI: ${label} · trong nhóm mã đủ dữ liệu`;
+      const coverageNote=document.querySelector('#coverage-note');if(coverageNote)coverageNote.textContent=`OHLC SSI phiên ${label} · 5 mã tăng và 5 mã giảm mạnh trong nhóm 25 mã dẫn đầu theo giá trị giao dịch.`;
+    }catch{
+      for(const node of [turnoverNode,moversNode])node.innerHTML='<div class="empty-state">Chưa tải được dữ liệu OHLC SSI. Hãy chọn lại tab để thử lại.</div>';
+    }
+  }
   async function enhancedSymbols() {
     if(!symbolsCache||Date.now()-symbolsFetchedAt>300000){symbolsCache=await call('/api/symbols');symbolsFetchedAt=Date.now();}
     const d=symbolsCache;state.symbols=d.symbols||[];securitiesDirectory=d.securities||state.symbols.map(symbol=>({symbol,name_vi:'',board:''}));
     const overview=document.querySelector('#overview-symbol');
-    if(overview){const old=overview.value,requested=new URLSearchParams(location.search).get('symbol');overview.innerHTML='<option value="__all__">Tất cả mã</option>'+state.symbols.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');const preferred=(requested||old||'').toUpperCase();overview.value=state.symbols.includes(preferred)?preferred:'__all__';}
+    if(overview){const old=overview.value,requested=new URLSearchParams(location.search).get('symbol'),preferred=(requested||old||'').toUpperCase(),selected=state.symbols.includes(preferred)?preferred:'__all__';overview.innerHTML=`<option value="__all__">Tất cả mã</option>${selected==='__all__'?'':`<option value="${esc(selected)}">${esc(selected)}</option>`}`;overview.value=selected;overviewSymbolOptionsReady=false;}
     const detail=document.querySelector('#detail-symbol');
-    if(detail){const old=detail.value,requested=new URLSearchParams(location.search).get('symbol'),remembered=localStorage.getItem('sli-detail-symbol'),preferred=[requested,remembered,d.detail_default,old].find(x=>x&&state.symbols.includes(x.toUpperCase()));detail.innerHTML=state.symbols.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');if(preferred)detail.value=preferred.toUpperCase();else if(state.symbols.length)detail.value=state.symbols[0];}
+    if(detail){const old=detail.value,requested=new URLSearchParams(location.search).get('symbol'),remembered=localStorage.getItem('sli-detail-symbol'),preferred=[requested,remembered,d.detail_default,old].find(x=>x&&state.symbols.includes(x.toUpperCase())),selected=(preferred||state.symbols[0]||'').toUpperCase();setDetailSelectValue(selected);}
     const search=document.querySelector('#detail-symbol-search');if(search&&detail){if(!detailSearchDirty&&document.activeElement!==search)search.value=detail.value;updateDetailCompanyName();}
+  }
+  function populateOverviewSymbolOptions(){
+    if(overviewSymbolOptionsReady||!state.symbols.length)return;
+    const select=document.querySelector('#overview-symbol');if(!select)return;
+    const selected=select.value||'__all__';
+    select.innerHTML='<option value="__all__">Tất cả mã</option>'+state.symbols.map(symbol=>`<option value="${esc(symbol)}">${esc(symbol)}</option>`).join('');
+    select.value=selected;overviewSymbolOptionsReady=true;
+  }
+  function setDetailSelectValue(symbol){
+    const detail=document.querySelector('#detail-symbol');if(!detail)return;
+    const selected=String(symbol||'').toUpperCase();
+    detail.innerHTML=selected?`<option value="${esc(selected)}">${esc(selected)}</option>`:'';
+    if(selected)detail.value=selected;
   }
   function updateDetailCompanyName(){
     const detail=document.querySelector('#detail-symbol'),search=document.querySelector('#detail-symbol-search'),label=document.querySelector('#detail-company-name');
@@ -669,7 +672,7 @@
   function chooseDetailSymbol(symbol){
     const detail=document.querySelector('#detail-symbol'),input=document.querySelector('#detail-symbol-search'),box=document.querySelector('#detail-symbol-options');
     if(!detail||!state.symbols.includes(symbol))return;
-    detail.value=symbol;localStorage.setItem('sli-detail-symbol',symbol);const url=new URL(location.href);url.searchParams.set('symbol',symbol);history.replaceState(null,'',url);if(input)input.value=symbol;detailSearchDirty=false;if(box)box.classList.add('hidden');input?.setAttribute('aria-expanded','false');updateDetailCompanyName();
+    setDetailSelectValue(symbol);localStorage.setItem('sli-detail-symbol',symbol);const url=new URL(location.href);url.searchParams.set('symbol',symbol);history.replaceState(null,'',url);if(input)input.value=symbol;detailSearchDirty=false;if(box)box.classList.add('hidden');input?.setAttribute('aria-expanded','false');updateDetailCompanyName();
     detail.dispatchEvent(new Event('change',{bubbles:true}));
   }
   document.addEventListener('focusin',event=>{if(event.target?.id==='detail-symbol-search')renderDetailSuggestions(event.target.value);});
@@ -701,7 +704,7 @@
   function setOverviewDateInput(selector,iso){const input=document.querySelector(selector);if(!input)return;input.value=formatDateInput(iso);input.dataset.iso=iso||'';}
   function readOverviewDateInput(selector){const input=document.querySelector(selector);if(!input)return '';return input.dataset.iso||parseDateInput(input.value).iso||'';}
   function maskDateInput(input){const digits=input.value.replace(/\D/g,'').slice(0,8);input.value=digits.length<=2?digits:digits.length<=4?`${digits.slice(0,2)}/${digits.slice(2)}`:`${digits.slice(0,2)}/${digits.slice(2,4)}/${digits.slice(4)}`;delete input.dataset.iso;}
-  function syncOverviewUrl(){const url=new URL(location.href),f=overviewDataStore.filters;for(const key of ['from','to','preset','symbol','board','window'])url.searchParams.delete(key);if(f.dateFrom)url.searchParams.set('from',f.dateFrom);if(f.dateTo)url.searchParams.set('to',f.dateTo);if(f.preset)url.searchParams.set('preset',f.preset);if(f.symbol&&f.symbol!=='__all__')url.searchParams.set('symbol',f.symbol);if(f.board&&f.board!=='ALL')url.searchParams.set('board',f.board);if(f.chartWindow)url.searchParams.set('window',String(f.chartWindow));history.replaceState(null,'',url);}
+  function syncOverviewUrl(){const url=new URL(location.href),f=overviewDataStore.filters;for(const key of ['from','to','preset','symbol','board','window','source'])url.searchParams.delete(key);if(f.dateFrom)url.searchParams.set('from',f.dateFrom);if(f.dateTo)url.searchParams.set('to',f.dateTo);if(f.preset)url.searchParams.set('preset',f.preset);if(f.symbol&&f.symbol!=='__all__')url.searchParams.set('symbol',f.symbol);if(f.board&&f.board!=='ALL')url.searchParams.set('board',f.board);if(f.chartWindow)url.searchParams.set('window',String(f.chartWindow));history.replaceState(null,'',url);}
   function applyRangeToInputs(range,fromSelector,toSelector){
     const startDate=latestStoredDate(),start=new Date(`${startDate}T12:00:00`),sessionCount=({'5s':5,'10s':10,'20s':20,'30s':30})[range],sessions=overviewDataStore.bounds?.recent_sessions||[];let fromValue,endValue=startDate;
     if(range==='latest'){fromValue=sessions[0]||startDate;}
@@ -722,6 +725,8 @@
     if(chip&&chipText){const active=f.preset==='custom';chip.hidden=!active;if(active)chipText.textContent=`${formatVnDate(f.dateFrom)} – ${formatVnDate(f.dateTo)}`;}
     const rangeLabel=f.preset==='custom'?`${formatVnDate(f.dateFrom)} – ${formatVnDate(f.dateTo)}`:document.querySelector(`[data-overview-range="${f.preset}"]`)?.textContent.trim()||'Phiên gần nhất';
     const boardLabel=f.board&&f.board!=='ALL'?f.board:'Toàn thị trường';
+    document.querySelectorAll('[data-overview-window-preset]').forEach(button=>{const selected=Number(button.dataset.overviewWindowPreset)===Number(f.chartWindow||60);button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected));});
+    const note=document.querySelector('#overview-filter-note');if(note)note.textContent=`Các biểu đồ snapshot sổ lệnh đang đồng bộ cửa sổ ${Number(f.chartWindow||60)} phút. Các nút phiên bên dưới chỉ lọc OHLC / độ rộng.`;
     document.querySelectorAll('[data-filter-scope]').forEach(node=>{const localWindow=Number(f.chartWindow||60),key=node.dataset.filterScope;node.textContent=key==='ohlc'?`${boardLabel} · ${rangeLabel}`:`${localWindow} phút · ${chartHistoryMode[key]?'khoảng đã chọn':'phiên gần nhất'}`;});
     document.querySelectorAll('[data-overview-window]').forEach(select=>{select.value=String(f.chartWindow||60);});
   }
@@ -745,28 +750,21 @@
     document.querySelectorAll('[data-history-range]').forEach(button=>button.classList.toggle('active',button.dataset.historyRange===range));
   }
   async function historicalPriceChart(chosen, limit) {
-    const node=document.querySelector('#historical-price-chart'), summary=document.querySelector('#historical-price-summary');if(!node)return;
+    const summary=document.querySelector('#historical-price-summary');if(!summary)return;
     try {
       if(chosen!=='__all__'){
-        const controls=document.querySelector('#history-range-controls');if(controls)controls.hidden=false;
-        if(!document.querySelector('#history-to-date')?.value)setHistoryRange(historyRange);
-        node.classList.remove('history-all-mode');const chartHeading=document.querySelector('#history-chart-heading');if(chartHeading)chartHeading.textContent=`Giá đóng cửa lịch sử SSI · ${chosen}`;
-        const params=new URLSearchParams({limit:String(limit),symbol:chosen}),from=document.querySelector('#history-from-date')?.value,to=document.querySelector('#history-to-date')?.value;if(from)params.set('from_date',from);if(to)params.set('to_date',to);
+        const params=new URLSearchParams({limit:String(limit),symbol:chosen}),range=overviewDateParams();if(range.from)params.set('from_date',range.from);if(range.to)params.set('to_date',range.to);
         const data=await call(`/api/price-history?${params}`),rows=(data.series_by_symbol||{})[chosen]||[];
-        lineChart(node,[{name:chosen,rows,color:'#008A45'}],'close_price',`Giá đóng cửa lịch sử SSI · ${chosen}`);
-        if(summary)summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Ngày</b><b>Giá đóng cửa</b><b>Khối lượng</b>${rows.slice(-1).map(r=>`<span>${esc(chosen)}</span><span>${esc(formatVnDate(r.trading_date))}</span><strong>${num(r.close_price,0)} đ</strong><span>${num(r.volume,0)}</span>`).join('')}</div>`:'<div class="empty-state">SSI chưa trả về giá lịch sử cho mã này.</div>';
+        summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Ngày</b><b>Giá đóng cửa</b><b>Khối lượng</b>${rows.map(r=>`<span>${esc(chosen)}</span><span>${esc(formatVnDate(r.trading_date))}</span><strong>${num(r.close_price,0)} đ</strong><span>${num(r.volume,0)}</span>`).join('')}</div>`:'<div class="empty-state">SSI chưa trả về giá lịch sử cho mã này.</div>';
       }else{
-        const controls=document.querySelector('#history-range-controls');if(controls)controls.hidden=true;
-        node.classList.add('history-all-mode');const chartHeading=document.querySelector('#history-chart-heading');if(chartHeading)chartHeading.textContent='Độ rộng thị trường SSI · số mã tăng / giảm theo phiên';
-        const range=overviewDateParams();const [data,breadth]=await Promise.all([call(`/api/price-history?page=${historyPage}&page_size=50&search=${encodeURIComponent(historySearch)}`),call(`/api/market-breadth?limit=10000${range.query}`)]);historyTotal=data.total||0;
-        const marketRows=breadth.rows||[];lineChart(node,[{name:'Mã tăng giá · xanh lá',rows:marketRows.map(r=>({...r,count:r.advancing})),color:'#008A45'},{name:'Mã giảm giá · đỏ',rows:marketRows.map(r=>({...r,count:r.declining})),color:'#E2231A'}],'count','Số mã tăng / giảm theo phiên');
-        if(summary){const rows=data.rows||[];summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Doanh nghiệp / sàn</b><b>Ngày · giá đóng cửa</b><b>Khối lượng</b>${rows.map(r=>`<span><button type="button" class="history-symbol-link" data-history-symbol="${esc(r.symbol)}">${esc(r.symbol)}</button></span><span>${esc(r.name_vi||'—')} · ${esc(r.board||'—')}</span><strong>${r.close_price==null?'<i class="history-missing">SSI không trả OHLC lịch sử</i>':`${esc(formatVnDate(r.trading_date))} · ${num(r.close_price,0)} đ`}</strong><span>${r.volume==null?'—':num(r.volume,0)}</span>`).join('')}</div>`:'<div class="empty-state">Không có mã phù hợp trong catalog SSI.</div>';}
+        const data=await call(`/api/price-history?page=${historyPage}&page_size=50&search=${encodeURIComponent(historySearch)}`);historyTotal=data.total||0;
+        const rows=data.rows||[];summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Doanh nghiệp / sàn</b><b>Ngày · giá đóng cửa</b><b>Khối lượng</b>${rows.map(r=>`<span><button type="button" class="history-symbol-link" data-history-symbol="${esc(r.symbol)}">${esc(r.symbol)}</button></span><span>${esc(r.name_vi||'—')} · ${esc(r.board||'—')}</span><strong>${r.close_price==null?'<i class="history-missing">SSI không trả OHLC lịch sử</i>':`${esc(formatVnDate(r.trading_date))} · ${num(r.close_price,0)} đ`}${r.fetched_at?`<small class="history-updated-at">SSI ghi ${esc(String(r.fetched_at).replace('T',' ').slice(0,16))}</small>`:''}</strong><span>${r.volume==null?'—':num(r.volume,0)}</span>`).join('')}</div>`:'<div class="empty-state">Không có mã phù hợp trong catalog SSI.</div>';
         const pages=Math.max(1,Math.ceil(historyTotal/50));const status=document.querySelector('#history-page-status');if(status)status.textContent=`Trang ${historyPage} / ${pages} · ${num(historyTotal,0)} mã cổ phiếu`;
         const prev=document.querySelector('#history-prev'),next=document.querySelector('#history-next');if(prev)prev.disabled=historyPage<=1;if(next)next.disabled=historyPage>=pages;
-        const st=await call('/api/status');const prog=document.querySelector('#history-progress');if(prog)prog.textContent=`SSI catalog: ${num(st.universe_symbols||historyTotal,0)} mã · OHLC đã đồng bộ: ${num(st.historical_symbols_processed||0,0)} / ${num(st.historical_symbols_total||historyTotal,0)} mã`;const context=document.querySelector('#overview-data-context');if(context){if(st.last_message_at){context.innerHTML=`<b>Đã có quote SSI.</b> Đang hiển thị ${num(st.rows_valid||0,0)} snapshot hợp lệ; biểu đồ thanh khoản sẽ có dữ liệu sau khi collector nhận và lưu báo giá.`;}else{const wsState=st.connection_status==='connected'?'đã kết nối':'chưa kết nối';const subState=st.subscription_status==='confirmed'?`Đăng ký quote đã xác nhận cho ${(st.subscribed_boards||[]).join(', ')}.`:`Đăng ký quote: ${st.subscription_status||'đang kiểm tra'}.`;const marketState=st.market_session_expected?'Đang trong giờ giao dịch nhưng chưa nhận quote; nếu kéo dài, hãy kiểm tra quyền streaming.':'Hiện ngoài giờ giao dịch nên chưa có snapshot sổ lệnh mới.';context.innerHTML=`<b>Đã tải ${num(st.universe_symbols||historyTotal,0)} mã và OHLC lịch sử từ SSI.</b> WebSocket ${wsState}. ${subState} ${marketState} Spread/depth cần giá bid/ask và khối lượng quote; không thể tính từ nến OHLC.`;}}
+        const st=await call('/api/status');const prog=document.querySelector('#history-progress'),sync=data.history_sync;if(prog){if(sync){const updated=sync.updated_at?` · kiểm tra ${String(sync.updated_at).replace('T',' ').slice(0,16)}`:'';prog.textContent=`OHLC phiên ${sync.session_date?formatVnDate(sync.session_date):'gần nhất'}: ${num(sync.present,0)}/${num(sync.expected,0)} mã · còn ${num(sync.missing,0)}${sync.status==='syncing'?' · đang đồng bộ':''}${updated}`;}else{prog.textContent=`SSI catalog: ${num(st.universe_symbols||historyTotal,0)} mã · OHLC đã đồng bộ: ${num(st.historical_symbols_processed||0,0)} / ${num(st.historical_symbols_total||historyTotal,0)} mã`;}}const context=document.querySelector('#overview-data-context');if(context){if(st.last_message_at){context.innerHTML=`<b>Đã có quote SSI.</b> Đang hiển thị ${num(st.rows_valid||0,0)} snapshot hợp lệ; biểu đồ thanh khoản sẽ có dữ liệu sau khi collector nhận và lưu báo giá.`;}else{const wsState=st.connection_status==='connected'?'đã kết nối':'chưa kết nối';const subState=st.subscription_status==='confirmed'?`Đăng ký quote đã xác nhận cho ${(st.subscribed_boards||[]).join(', ')}.`:`Đăng ký quote: ${st.subscription_status||'đang kiểm tra'}.`;const marketState=st.market_session_expected?'Đang trong giờ giao dịch nhưng chưa nhận quote; nếu kéo dài, hãy kiểm tra quyền streaming.':'Hiện ngoài giờ giao dịch nên chưa có snapshot sổ lệnh mới.';context.innerHTML=`<b>Đã tải ${num(st.universe_symbols||historyTotal,0)} mã và OHLC lịch sử từ SSI.</b> WebSocket ${wsState}. ${subState} ${marketState} Spread/depth cần giá bid/ask và khối lượng quote; không thể tính từ nến OHLC.`;}}
       }
-      const note=document.querySelector('#historical-price-note');if(note)note.textContent=`Nguồn SSI Market Data API · OHLC ngày (1d). ${chosen==='__all__'?'Biểu đồ là số mã tăng/giảm so với phiên trước; bảng thể hiện giá lịch sử thực tế theo mã. Đây không phải thanh khoản sổ lệnh.':'Đồ thị giá lịch sử của mã đã chọn; không dùng OHLC để tính spread, depth hay imbalance.'}`;
-    }catch(error){node.innerHTML='<div class="empty-state">Không tải được danh mục / giá SSI: '+esc(error.message)+'</div>';}
+      const note=document.querySelector('#historical-price-note');if(note)note.textContent=`Nguồn SSI Market Data API · OHLC ngày (1d). Bảng dưới đây là giá đóng cửa và khối lượng lịch sử; không phải báo giá realtime hay dữ liệu sổ lệnh. Khớp lệnh từng giao dịch chỉ được lưu từ TradeMessage streaming; SSI không cung cấp API REST để tải lại time-and-sales lịch sử.`;
+    }catch(error){summary.innerHTML='<div class="empty-state">Không tải được danh mục / giá SSI: '+esc(error.message)+'</div>';}
   }
 
   function overviewCard(id,title,value,detail){const node=document.querySelector('#'+id);if(!node)return;const card=node.closest('.kpi-card');if(card){const label=card.querySelector('span'),small=card.querySelector('small');if(label)label.textContent=title;if(small)small.textContent=detail;}node.textContent=value;}
@@ -876,8 +874,8 @@
   }
 
   function renderOverviewSpreadRanking(ranking,windowMinutes,status){
-    const panel=document.querySelector('#overview-ranking'),items=ranking.lowest_spread||[],eligible=Number(ranking.eligible_symbols||items.length),isLive=status?.market_state==='IN_SESSION',refresh=Number(status?.refresh_seconds||5);
-    overviewChartHeading('overview-ranking','Top mã có chênh lệch mua – bán thấp',isLive?`Trong phiên · tự xếp lại khi SSI có dữ liệu mới (khoảng ${refresh} giây) · cửa sổ ${windowMinutes} phút`:`Ngoài phiên · giữ dữ liệu SSI gần nhất · cửa sổ ${windowMinutes} phút`);
+    const panel=document.querySelector('#overview-ranking'),items=ranking.lowest_spread||[],eligible=Number(ranking.eligible_symbols||items.length),isLive=status?.market_state==='IN_SESSION',refresh=Number(status?.refresh_seconds||5),rankSessionDate=ranking.window_start?.slice(0,10);
+    overviewChartHeading('overview-ranking','Top mã có chênh lệch mua – bán thấp',isLive?`Trong phiên · tự xếp lại khi SSI có dữ liệu mới (khoảng ${refresh} giây) · cửa sổ ${windowMinutes} phút`:`Ngoài phiên · hạng từ bar SSI phiên ${rankSessionDate?formatVnDate(rankSessionDate):'gần nhất'} đã lưu · cửa sổ ${windowMinutes} phút`);
     if(!panel)return;
     if(!items.length){hideRankingPopover();panel.innerHTML=`<div class="ranking-empty">Chưa có mã đủ điều kiện xếp hạng trong ${windowMinutes} phút. Cần tối thiểu ${num(ranking.minimum_eligible_samples,0)} bar phút hợp lệ cho mỗi mã.</div>`;return;}
     const comparisonDate=ranking.comparison_session_date?formatVnDate(ranking.comparison_session_date):null;
@@ -888,9 +886,10 @@
       return `<tr class="ranking-row${delta>0?' moved-up':delta<0?' moved-down':''}"><td><span class="rank-number">${rank}</span>${move}</td><td><button type="button" class="rank-symbol" aria-controls="overview-ranking-tooltip" aria-expanded="false" aria-label="Xem phân tích ${esc(r.symbol)}" data-symbol="${esc(r.symbol)}" data-board="${esc(r.board||'—')}" data-rank="${rank}" data-total="${eligible}" data-ticks="${num(r.median_spread_ticks,2)}" data-bps="${num(r.median_spread_bps,2)}" data-depth="${num(r.median_total_depth_value,0)}" data-bars="${num(bars,0)}" data-snapshots="${num(snapshots,0)}" data-window="${windowMinutes}">${esc(r.symbol)}</button><small class="rank-exchange">${esc(r.board||'—')}</small><button type="button" class="quick-watch-button" data-quick-watch-symbol="${esc(r.symbol)}">＋ Danh mục</button></td></tr>`;
     }).join('');
     hideRankingPopover();
-    const basis=comparisonDate?`So với phiên ${comparisonDate}, cùng khung giờ`:(ranking.rank_change_basis||'Chưa có dữ liệu lịch sử để so sánh');
+    const comparisonAvailable=Number(ranking.comparison_eligible_symbols||0)>0;
+    const basis=comparisonDate?(comparisonAvailable?`So với phiên ${comparisonDate}, cùng khung giờ`:`Phiên liền trước ${comparisonDate} chưa có bar SSI đủ điều kiện để đối chiếu`):(ranking.rank_change_basis||'Chưa có dữ liệu lịch sử để so sánh');
     panel.innerHTML=`<div class="ranking-board"><div class="ranking-board-meta"><span class="ranking-live-dot${isLive?' live':''}"></span><b>${num(eligible,0)} mã đủ điều kiện</b><span>${isLive?'Thứ hạng cập nhật theo SSI':'Thứ hạng từ bar SSI đã lưu'} · ${esc(basis)}</span></div><div class="ranking-table-scroll"><table class="ranking-table ranking-preview-table"><thead><tr><th>HẠNG · THAY ĐỔI</th><th>MÃ / SÀN</th></tr></thead><tbody>${tableRows}</tbody></table></div><div class="ranking-board-note">↑ tăng hạng · ↓ giảm hạng · 0 hạng không đổi. So sánh thứ hạng hiện tại với cùng khung giờ của phiên SSI trước đó; thiếu dữ liệu thì không suy đoán.</div></div>`;
-    const tipButtons=panel.querySelectorAll('.rank-symbol');tipButtons.forEach(button=>{button.addEventListener('pointerenter',()=>{if(!(rankingPopoverButton===button&&rankingPopoverPinned))showRankingPopover(button);});button.addEventListener('pointerleave',()=>{if(!rankingPopoverPinned)rankingPopoverTimer=setTimeout(hideRankingPopover,140);});button.addEventListener('focus',()=>{if(!(rankingPopoverButton===button&&rankingPopoverPinned))showRankingPopover(button);});button.addEventListener('blur',()=>{if(!rankingPopoverPinned)rankingPopoverTimer=setTimeout(hideRankingPopover,140);});button.addEventListener('click',event=>{event.stopPropagation();if(rankingPopoverButton===button&&rankingPopoverPinned)hideRankingPopover();else showRankingPopover(button,true);});});
+    const tipButtons=panel.querySelectorAll('.rank-symbol');tipButtons.forEach(button=>{button.addEventListener('pointerenter',()=>{if(!(rankingPopoverButton===button&&rankingPopoverPinned))showRankingPopover(button);});button.addEventListener('pointerleave',()=>{if(!rankingPopoverPinned)rankingPopoverTimer=setTimeout(hideRankingPopover,140);});button.addEventListener('focus',()=>{if(!(rankingPopoverButton===button&&rankingPopoverPinned))showRankingPopover(button);});button.addEventListener('blur',()=>{if(!rankingPopoverPinned)rankingPopoverTimer=setTimeout(hideRankingPopover,140);});});
   }
   function restoreLiquidityOverviewHeadings(){
     overviewChartHeading('spread-chart','Diễn biến chênh lệch giá mua – bán (spread)','Chênh lệch theo báo giá trong các ảnh chụp dữ liệu nhận được');
@@ -929,11 +928,11 @@
     const selectedHistory=overviewDataStore.filters.preset!=='latest';
     if(!selectedHistory&&!turnoverHistoryRequested){showTurnoverDeferred();return;}
     const priorTip=document.querySelector('#turnover-tooltip');if(priorTip)priorTip.hidden=true;
-    try{const range=overviewDateParams();let query=selectedHistory?range.query:'';if(!selectedHistory){const bounds=await loadOverviewDateBounds(),sessions=(bounds.recent_sessions||[]).map(value=>String(value).slice(0,10));if(sessions.length){const params=new URLSearchParams({from_date:sessions[Math.min(29,sessions.length-1)],to_date:sessions[0]});if(range.board!=='ALL')params.set('board',range.board);query='&'+params.toString();}}turnoverPayload=await call(`/api/market-turnover?limit=10000&metric=${turnoverMetric}${query}`);const k=turnoverPayload.kpis||{},unit=turnoverPayload.unit;
+    try{const range=overviewDateParams();let query=selectedHistory?range.query:'';if(!selectedHistory){const bounds=await loadOverviewDateBounds(),sessions=(bounds.recent_sessions||[]).map(value=>String(value).slice(0,10));if(sessions.length){const params=new URLSearchParams({from_date:sessions[Math.min(29,sessions.length-1)],to_date:sessions[0]});if(range.board!=='ALL')params.set('board',range.board);query='&'+params.toString();}}turnoverPayload=await call(`/api/market-turnover?limit=500&metric=${turnoverMetric}${query}`);const k=turnoverPayload.kpis||{},unit=turnoverPayload.unit;
       document.querySelectorAll('[data-turnover-metric]').forEach(b=>{const selected=b.dataset.turnoverMetric===turnoverMetric;b.classList.toggle('active',selected);b.setAttribute('aria-pressed',String(selected));});
       const rawSeriesDate=turnoverPayload.series_latest_date||k.latest_date||'';const seriesDate=rawSeriesDate?formatVnDate(rawSeriesDate):'—';
       const cards=document.querySelector('#market-turnover-kpis');if(cards)cards.innerHTML=`<article><span>Phiên OHLC trong biểu đồ gần nhất · ${esc(seriesDate)}</span><strong>${num(k.latest_value,2)} ${esc(unit)}</strong><small>Tổng hợp dữ liệu ${esc(turnoverPayload.source||'SSI')}</small></article><article><span>Bằng bao nhiêu % trung bình 20 phiên</span><strong>${k.ratio_to_average20_pct==null?'Chưa đủ dữ liệu':num(k.ratio_to_average20_pct,0)+'%'}</strong><small>100% = bằng trung bình · ${k.average20==null?'—':num(k.average20,2)+' '+esc(unit)}</small></article><article><span>Vị trí trong ${num(k.sessions_in_window,0)} phiên</span><strong>${k.higher_than_pct==null?'—':'Cao hơn '+num(k.higher_than_pct,0)+'%'}</strong><small>Số phiên có giá trị thấp hơn</small></article>`;
-      const note=document.querySelector('#market-turnover-note');if(note){const asOf=turnoverPayload.as_of?fmtDateTime(turnoverPayload.as_of):'chưa rõ thời điểm';note.textContent=`Nguồn OHLC SSI · dữ liệu mới nhất được lưu ${asOf}. Biểu đồ tổng hợp đến phiên ${seriesDate}; phiên thiếu độ phủ vẫn dùng bản ghi SSI thực có và được đánh dấu riêng. ${turnoverPayload.note||''}`;}
+      const note=document.querySelector('#market-turnover-note');if(note){const asOf=turnoverPayload.as_of?fmtDateTime(turnoverPayload.as_of):'chưa rõ thời điểm',spike=turnoverPayload.latest,thresholdNote=spike?.spike_suppressed_reason?` ${spike.spike_suppressed_reason}`:spike&&spike.spike_threshold==null?` Chưa gắn nhãn phiên đột biến: cần ${num(spike.spike_baseline_required||20,0)} phiên trước có dữ liệu; hiện có ${num(spike.spike_baseline_sessions||0,0)}.`:" Ngưỡng đột biến là P95 của 20 phiên trước; không dùng phiên đang xét để tự nâng ngưỡng.";note.textContent=`Nguồn OHLC SSI · dữ liệu mới nhất được lưu ${asOf}. Biểu đồ tổng hợp đến phiên ${seriesDate}; phiên thiếu độ phủ vẫn dùng bản ghi SSI thực có và được đánh dấu riêng. ${turnoverPayload.note||''}${thresholdNote}`;}
       renderMarketTurnoverChart();
     }catch{if(turnoverPayload?.rows?.length){const note=document.querySelector('#market-turnover-note');if(note)note.textContent='Chưa làm mới được OHLC SSI; biểu đồ vẫn giữ nguyên dữ liệu lịch sử đã tải.';host.dataset.widgetState='stale';host.setAttribute('aria-description','Đang hiển thị OHLC SSI đã tải gần nhất; lượt làm mới mới nhất chưa thành công.');}else{host.style.height='128px';host.style.minHeight='120px';host.innerHTML='<div class="empty-state research-retry"><span>Chưa tải được dữ liệu OHLC SSI trong khoảng đã chọn.</span><button id="retry-market-turnover" type="button" class="button button-secondary">Thử lại</button></div>';const note=document.querySelector('#market-turnover-note');if(note)note.textContent='Khối dữ liệu giá theo ngày tải độc lập; các biểu đồ thanh khoản khác vẫn hoạt động.';}}
   }
@@ -941,7 +940,7 @@
   async function showHistoricalInOverview(chosen,status){
     const all=chosen==='__all__';
     if(all){
-      const range=overviewDateParams(),d=await call(`/api/market-breadth?limit=10000${range.query}`),rawRows=d.rows||[],rawLatest=d.rows?.[d.rows.length-1];
+      const range=overviewDateParams(),d=await call(`/api/market-breadth?limit=500${range.query}`),rawRows=d.rows||[],rawLatest=d.rows?.[d.rows.length-1];
       const singleSessionDate=range.from&&range.to&&range.from===range.to?range.from:rawRows.length===1?String(rawRows[0].trading_date||'').replaceAll('/','-'):null;
       let intradayBreadthRows=[];
       if(singleSessionDate){try{const boardQuery=range.board!=='ALL'?`&board=${encodeURIComponent(range.board)}`:'';const intraday=await call(`/api/market-breadth-intraday?session_date=${encodeURIComponent(singleSessionDate)}${boardQuery}`);intradayBreadthRows=intraday.rows||[];}catch{}}
@@ -952,25 +951,19 @@
       const historyDateLabel=pendingSync?`Có dữ liệu · ${formatVnDate(expectedDate)}`:(latest?.trading_date||'—');
       const historicalSymbolCount=overviewDataStore.bounds?.historical_symbols_with_data??status.historical_symbols_with_data;
       if(singleSessionDate){
-        overviewChartHeading('spread-chart',`Độ rộng thị trường SSI · phiên ${formatVnDate(singleSessionDate)}`,'Số mã tăng / giảm theo phút trong phiên · giờ Việt Nam');
         if(intradayBreadthRows.length){
-          lineChart(document.querySelector('#spread-chart'),[{name:'Mã tăng giá · xanh lá',rows:intradayBreadthRows.map(r=>({...r,count:r.advancing})),color:'#008A45'},{name:'Mã giảm giá · đỏ',rows:intradayBreadthRows.map(r=>({...r,count:r.declining})),color:'#E2231A'}],'count','Số mã tăng / giảm theo phút trong phiên');
-          setChartNote('spread-chart',`Dữ liệu TradeMessage SSI đã lưu · mỗi điểm là trạng thái cuối phút, tính giá khớp gần nhất của từng mã trong phiên so với giá đóng cửa OHLC SSI phiên trước và giữ trạng thái giữa các phút không có giao dịch. Mã chưa có giao dịch được tính là chưa quan sát, không phải đứng giá. Di chuột để xem số mã tham gia; ${num(intradayBreadthRows.at(-1)?.observed_symbols,0)}/${num(intradayBreadthRows.at(-1)?.total_symbols,0)} mã có giá so sánh ở điểm cuối.`);
           const netRows=intradayBreadthRows.map(r=>({...r,count:Number(r.advancing||0)-Number(r.declining||0)}));
           overviewChartHeading('imbalance-chart','Chênh lệch số mã tăng – giảm trong phiên','Theo phút · số mã tăng trừ số mã giảm');
           lineChart(document.querySelector('#imbalance-chart'),[{name:'Tăng trừ giảm',rows:netRows,color:'#008A45'}],'count','Chênh lệch số mã tăng trừ số mã giảm theo phút');
           setChartNote('imbalance-chart','Đường trên 0: số mã tăng nhiều hơn; dưới 0: số mã giảm nhiều hơn. Tính từ TradeMessage SSI đã lưu, so với giá đóng cửa phiên trước; không phải mất cân bằng sổ lệnh.');
           const finalPoint=intradayBreadthRows.at(-1);document.querySelector('#imbalance-reading').textContent=`Phiên ${formatVnDate(singleSessionDate)} đến ${formatVnTime(finalPoint.minute)}: ${num(finalPoint.advancing,0)} mã tăng, ${num(finalPoint.declining,0)} mã giảm, ${num(finalPoint.unchanged,0)} đứng giá trong ${num(finalPoint.observed_symbols,0)} mã đã có giao dịch SSI; mã còn lại chưa được tính.`;
         }else{
-          const chart=document.querySelector('#spread-chart');if(chart)chart.innerHTML=`<div class="empty-state">Chưa có TradeMessage SSI hợp lệ đã lưu cho phiên ${esc(formatVnDate(singleSessionDate))} để dựng diễn biến theo phút. OHLC ngày chỉ cho một điểm, nên không dùng thay cho biểu đồ thời gian trong phiên.</div>`;
-          setChartNote('spread-chart','Chỉ vẽ theo thời gian khi database có giao dịch khớp SSI đã lưu.');
           overviewChartHeading('imbalance-chart','Chênh lệch số mã tăng – giảm trong phiên','Chưa có giao dịch SSI theo phút đã lưu');
           const other=document.querySelector('#imbalance-chart');if(other)other.innerHTML='<div class="empty-state">Chưa có dữ liệu TradeMessage SSI theo phút cho phiên đã chọn.</div>';
         }
       }else{
-        overviewChartHeading('spread-chart','Độ rộng thị trường SSI','Số mã tăng / giảm theo phiên, tính từ OHLC ngày');
-        lineChart(document.querySelector('#spread-chart'),[{name:'Mã tăng giá · xanh lá',rows:rows.map(r=>({...r,count:r.advancing})),color:'#008A45'},{name:'Mã giảm giá · đỏ',rows:rows.map(r=>({...r,count:r.declining})),color:'#E2231A'}],'count','Số mã tăng / giảm theo phiên');
-        setChartNote('spread-chart','Hai đường lần lượt là số mã tăng và số mã giảm toàn thị trường trong từng phiên; so sánh giá đóng cửa OHLC SSI với phiên liền trước. Không phải giá cổ phiếu hay spread.');
+        // The OHLC breadth belongs to the breadth tab, never the spread panel.
+        // The saved spread panel is filled from SSI minute bars separately.
       }
       overviewChartHeading('depth-chart','Độ sâu hai phía sổ lệnh','Các phiên có bar SSI trong khoảng lịch sử đang chọn');
       overviewChartHeading('imbalance-chart','Chênh lệch số mã tăng – giảm','Thống kê giá lịch sử; không phải mất cân bằng sổ lệnh');
@@ -982,7 +975,7 @@
       const intradaySavedDate=depthPayload?.session_date,intradaySavedLast=depthPayload?.rows?.at(-1)?.minute,intradayFreshness=intradaySavedDate?`Dữ liệu sổ lệnh cuối đã lưu: phiên ${formatVnDate(intradaySavedDate)}${intradaySavedLast?`, ${formatVnTime(intradaySavedLast)}`:''}.`:'Chưa có bar thanh khoản SSI đã lưu để đối chiếu.';
       document.querySelector('#overview-analysis').textContent=intradayBreadthRows.length?`Phiên ${formatVnDate(singleSessionDate)} · biểu đồ độ rộng chạy theo phút từ TradeMessage SSI đã lưu đến ${formatVnTime(intradayBreadthRows.at(-1).minute)}. Các biểu đồ OHLC khác vẫn là dữ liệu theo ngày; mã không có giao dịch SSI trong phiên không được tính là đứng giá. ${intradayFreshness}`:pendingSync?`Ngoài giờ giao dịch · phiên SSI ${formatVnDate(expectedDate)} được cập nhật từ ${num(pendingCoverage.present,0)}/${num(pendingCoverage.expected,0)} mã có OHLC; lưu gần nhất lúc ${fmtDateTime(status.meta?.data_as_of||status.data_as_of)}. Biểu đồ độ rộng dùng bản ghi có sẵn; mã thiếu bản ghi không được tính là đứng giá. Đây là OHLC lịch sử, không phải realtime hoặc spread/depth. ${intradayFreshness}`:`Ngoài giờ giao dịch · ${historicalSymbolCount==null?'chưa thống kê số mã có OHLC lịch sử SSI ở trạng thái nhanh':`OHLC lịch sử SSI cho ${num(historicalSymbolCount,0)} mã`}. Các thẻ và biểu đồ trên đang tóm tắt giá/khối lượng phiên ${latest?.trading_date?formatVnDate(latest.trading_date):'—'}; đây không phải chỉ số spread/depth của sổ lệnh. ${intradayFreshness}`;
     }else{
-      const range=overviewDateParams(),d=await call(`/api/price-history?symbol=${encodeURIComponent(chosen)}&limit=10000${range.query}`),rawRows=(d.series_by_symbol||{})[chosen]||[];
+      const range=overviewDateParams(),d=await call(`/api/price-history?symbol=${encodeURIComponent(chosen)}&limit=500${range.query}`),rawRows=(d.series_by_symbol||{})[chosen]||[];
       const expectedDate=String(status.session_date||'').replaceAll('-','/'),rawLatest=rawRows[rawRows.length-1],actualDate=String(rawLatest?.trading_date||'').replaceAll('-','/'),syncState=status.meta?.session_sync?.status;
       const pendingSync=!!expectedDate&&(expectedDate!==actualDate||['not_started','closed_ohlc_pending','ohlc_incomplete'].includes(syncState));
       const rows=rawRows,latest=rows[rows.length-1],prior=rows[rows.length-2];
@@ -998,7 +991,6 @@
       document.querySelector('#overview-ranking').innerHTML=latest?window.table(['Mã','Ngày','Cao nhất','Thấp nhất','Biên độ','Giá trị giao dịch'],[[`<b>${esc(chosen)}</b>`,esc(formatVnDate(latest.trading_date)),num(latest.high_price,0)+' đ',num(latest.low_price,0)+' đ',num(Number(latest.high_price)-Number(latest.low_price),0)+' đ',num(Number(latest.value||0)/1e9,2)+' tỷ']]):'<div class="empty-state">SSI chưa có OHLC cho mã đã chọn.</div>';
       document.querySelector('#imbalance-reading').textContent=latest?`${chosen} đóng cửa ${num(latest.close_price,0)} đ ngày ${formatVnDate(latest.trading_date)}; thay đổi phiên ${change==null?'—':num(change,2)+'%'}.`:'Chưa có OHLC lịch sử cho mã này.';
       document.querySelector('#overview-analysis').textContent=pendingSync?`Ngoài giờ giao dịch · Dữ liệu OHLC ngày ${formatVnDate(expectedDate)} chưa được đồng bộ từ SSI. Đang giữ dữ liệu gần nhất của ${chosen} ở phiên ${latest?.trading_date?formatVnDate(latest.trading_date):'—'} và đánh dấu rõ là dữ liệu cũ.`:`Ngoài giờ giao dịch · OHLC SSI của ${chosen}: đóng cửa ${num(latest?.close_price,0)} đ, khối lượng ${num(latest?.volume,0)} cổ phiếu, phiên ${latest?.trading_date?formatVnDate(latest.trading_date):'—'}. Các số liệu này là lịch sử, không phải quote sổ lệnh.`;
-      void historicalPriceChart(chosen,10000);
     }
     const statusText=document.querySelector('#overview-data-context');if(statusText)statusText.textContent=`WebSocket SSI ${status.connection_status==='connected'?'đã kết nối':'chưa kết nối'} · đăng ký quote ${status.subscription_status==='confirmed'?'đã xác nhận cho '+(status.subscribed_boards||[]).join(', '):status.subscription_status||'đang kiểm tra'}. Các thẻ thanh khoản dùng snapshot SSI đã lưu gần nhất; biểu đồ bối cảnh dùng OHLC theo ngày và được ghi riêng.`;
   }
@@ -1028,7 +1020,25 @@
     pendingVisibleLoads.set(key,{observer});
     observer.observe(node);
   }
-  function loadLiveMarketBreadthChart(status){
+  async function loadSavedOverviewSpread(status){
+    const node=document.querySelector('#spread-chart');if(!node)return;
+    const date=latestCompletedOverviewDate(status,overviewDataStore.bounds),symbol=document.querySelector('#overview-symbol')?.value||'__all__';
+    if(!date){overviewChartHeading('spread-chart','Spread trung vị theo thời gian','Chưa xác định được phiên SSI đã hoàn tất gần nhất.');node.innerHTML='<div class="empty-state">Chưa xác định được phiên SSI đã hoàn tất gần nhất.</div>';return;}
+    overviewChartHeading('spread-chart',symbol==='__all__'?'Spread trung vị toàn bộ mã theo phút':`Spread theo phút · ${symbol}`,`Dữ liệu bar SSI đã lưu · phiên ${formatVnDate(date)}`);
+    node.innerHTML='<div class="widget-skeleton" aria-label="Đang tải spread lịch sử SSI"></div>';
+    try{
+      const symbolQuery=symbol!=='__all__'?`&symbol=${encodeURIComponent(symbol)}`:'';
+      const data=await call(`/api/intraday-profile?window_minutes=390${completedSessionQuery(date)}${symbolQuery}`),points=data.profile||[];
+      if(!points.length){node.innerHTML=`<div class="empty-state">Chưa có bar SSI đã lưu để tính spread cho phiên ${esc(formatVnDate(date))}.</div>`;setChartNote('spread-chart','Dữ liệu spread lấy từ bar một phút SSI đã lưu; không thay bằng độ rộng tăng/giảm.');return;}
+      const rows=points.map(point=>({minute:point.minute,spread_bps:point.median_spread_bps,sample_count:point.symbols_count,snapshot_count:point.snapshot_count}));
+      lineChart(node,[{name:symbol==='__all__'?'Trung vị giữa các mã':`Mã ${symbol}`,rows,color:'#008A45'}],'spread_bps','Spread trung vị (điểm cơ bản, bps)');
+      setChartNote('spread-chart',`Spread được tính từ bar một phút SSI đã lưu của phiên ${formatVnDate(date)}${symbol==='__all__'?' · trung vị giữa các mã':` · mã ${symbol}`}. Đây là chênh lệch bid/ask, khác với số mã tăng/giảm.`);
+    }catch{
+      node.innerHTML='<div class="empty-state">Chưa tải được spread lịch sử SSI. Biểu đồ độ rộng ở tab riêng.</div>';
+    }
+  }
+
+  function loadSavedMarketBreadthChart(status){
     const node=document.querySelector('#imbalance-chart');if(!node)return;
     const currentDate=String(status?.session_date||status?.meta?.session_date||'').slice(0,10),
       active=['IN_SESSION','LUNCH_BREAK','PRE_OPEN','OPENING_AUCTION','CLOSING_AUCTION'].includes(status?.market_state||status?.meta?.state),
@@ -1040,7 +1050,7 @@
     const renderSavedHistory=async(date,range)=>{
       const bounds=overviewDataStore.bounds||await loadOverviewDateBounds(),sessions=(bounds?.recent_sessions||[]).map(value=>String(value).slice(0,10)).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&value<=date);
       if(!sessions.length)return false;
-      const params=new URLSearchParams({limit:'10000'});
+      const params=new URLSearchParams({limit:'500'});
       if(range){if(range.from)params.set('from_date',range.from);if(range.to)params.set('to_date',range.to);}
       else{params.set('from_date',date);params.set('to_date',date);}
       if(board!=='ALL')params.set('board',board);
@@ -1058,7 +1068,7 @@
     };
     const load=async()=>{
       try{
-        const bounds=overviewDataStore.bounds||await loadOverviewDateBounds(),date=active?latestCompletedOverviewDate(status,bounds):(currentDate||latestCompletedOverviewDate(status,bounds));
+        const bounds=overviewDataStore.bounds||await loadOverviewDateBounds(),date=latestCompletedOverviewDate(status,bounds)||currentDate;
         if(!date){node.innerHTML='<div class="empty-state">Chưa xác định được phiên SSI đã hoàn tất gần nhất.</div>';return;}
         const range=explicitHistory?overviewDateParams():null;
         overviewChartHeading('imbalance-chart','Độ rộng thị trường · số mã tăng/giảm theo phút',`${active&&!explicitHistory?'Phiên SSI đã hoàn tất gần nhất':'Phiên '+formatVnDate(date)} · dữ liệu đã lưu`);
@@ -1077,7 +1087,7 @@
         setChartNote('imbalance-chart',`Dữ liệu TradeMessage SSI đã lưu của phiên ${formatVnDate(date)}; không dùng phiên đang diễn ra. Mã chưa phát sinh giao dịch không bị tính là đứng giá. Có ${num(last.observed_symbols,0)}/${num(last.total_symbols,0)} mã được quan sát ở điểm cuối.`);
       }catch{
         if(!isCurrent())return;
-        try{const bounds=overviewDataStore.bounds||await loadOverviewDateBounds(),date=active?latestCompletedOverviewDate(status,bounds):(currentDate||latestCompletedOverviewDate(status,bounds)),loaded=date&&await renderSavedHistory(date,explicitHistory?overviewDateParams():null);if(!loaded)node.innerHTML='<div class="empty-state">Chưa tải được dữ liệu độ rộng SSI đã lưu. Vui lòng thử lại.</div>';}
+        try{const bounds=overviewDataStore.bounds||await loadOverviewDateBounds(),date=latestCompletedOverviewDate(status,bounds)||currentDate,loaded=date&&await renderSavedHistory(date,explicitHistory?overviewDateParams():null);if(!loaded)node.innerHTML='<div class="empty-state">Chưa tải được dữ liệu độ rộng SSI đã lưu. Vui lòng thử lại.</div>';}
         catch{node.innerHTML='<div class="empty-state">Chưa tải được độ rộng thị trường từ DB SSI. Vui lòng thử lại.</div>';}
       }
     };
@@ -1085,12 +1095,10 @@
   }
   function scheduleOverviewBackground(windowMinutes,status,profileData=null){
     const range=overviewDateParams(),key=`${range.from}|${range.to}|${windowMinutes}`;
-    loadWhenNearViewport(`depth:${key}`,'#depth-chart',()=>loadOverviewDepth(windowMinutes));
     if(overviewDataStore.filters.preset!=='latest'||turnoverHistoryRequested)loadWhenNearViewport(`turnover:${key}`,'#market-turnover-chart',()=>loadMarketTurnover());
     else showTurnoverDeferred();
     loadWhenNearViewport(`trades:${key}`,'#live-trade-tape',()=>loadTradeTape());
     loadWhenNearViewport(`ranking:${key}`,'#overview-ranking',()=>loadOverviewRanking(windowMinutes,status));
-    loadWhenNearViewport(`research:${key}`,'#market-liquidity-chart',()=>loadResearchPanels(profileData,windowMinutes,status));
   }
   function refreshOverviewForFilter(){if(overviewRefreshPromise)overviewRefreshQueued=true;return enhancedOverview();}
   async function enhancedOverview(){
@@ -1115,27 +1123,28 @@
       const status=await call('/api/status');
       overviewDataStore.status=status;overviewDataStore.latestCompletedSessionDate=latestCompletedOverviewDate(status,freshBounds);
       syncOverviewHistoricalDate(status,freshBounds);
-      const marketClosed=status.market_state==='CLOSED';
+      const marketClosed=status.market_state==='CLOSED',summaryWindowMinutes=windowMinutes;
       if(marketClosed){
-        const snapshotRequest=call(`/api/overview?summary_only=true&window_minutes=${windowMinutes}${chosen!=='__all__'?'&symbol='+encodeURIComponent(chosen):''}`).catch(()=>null);
-        const historyRequest=(async()=>{try{await showHistoricalInOverview(chosen,status);}catch{
+        const snapshotRequest=call(`/api/overview?summary_only=true&window_minutes=${summaryWindowMinutes}${chosen!=='__all__'?'&symbol='+encodeURIComponent(chosen):''}`).catch(()=>null);
+         const historyRequest=(async()=>{try{await showHistoricalInOverview(chosen,status);}catch{
           const analysis=document.querySelector('#overview-analysis');
           if(analysis)analysis.textContent='Chưa tải được OHLC lịch sử SSI; các biểu đồ thanh khoản vẫn được giữ riêng.';
         }})();
-        const snapshot=await snapshotRequest;renderOverviewLiquidityKpis(snapshot,chosen,windowMinutes,status);await historyRequest;renderOverviewLiquidityKpis(snapshot,chosen,windowMinutes,status);
+         const spreadHistoryRequest=loadSavedOverviewSpread(status);
+         const snapshot=await snapshotRequest;renderOverviewLiquidityKpis(snapshot,chosen,summaryWindowMinutes,status);await Promise.all([historyRequest,spreadHistoryRequest]);renderOverviewLiquidityKpis(snapshot,chosen,summaryWindowMinutes,status);
         // Open the dashboard as soon as its main historical view is ready.
         // Secondary panels run sequentially so a reload does not fan out heavy DB reads.
         scheduleOverviewBackground(windowMinutes,status);
         return;
       }
       const [d,profileData]=await Promise.all([
-        call(`/api/overview?summary_only=true&window_minutes=${windowMinutes}${chosen!=='__all__'?'&symbol='+encodeURIComponent(chosen):''}`),
+        call(`/api/overview?summary_only=true&window_minutes=${summaryWindowMinutes}${chosen!=='__all__'?'&symbol='+encodeURIComponent(chosen):''}`),
         (chartHistoryMode.spread||overviewDataStore.latestCompletedSessionDate)?call(`/api/intraday-profile?window_minutes=${windowMinutes}${chartHistoryMode.spread?overviewDateParams().query:completedSessionQuery(overviewDataStore.latestCompletedSessionDate)}${spreadSymbol!=='__all__'?'&symbol='+encodeURIComponent(spreadSymbol):''}`):Promise.resolve({profile:[],note:'Chưa xác định được phiên SSI đã hoàn tất gần nhất.'})
       ]);
       restoreLiquidityOverviewHeadings();
       const groups=d.series_by_symbol||{},active=chosen==='__all__'?Object.keys(groups):[chosen],rows=active.flatMap(s=>groups[s]||[]),valid=rows.filter(r=>r.validation_status==='valid');
       const med=(arr)=>{arr=arr.filter(v=>v!=null&&Number.isFinite(Number(v))).map(Number).sort((a,b)=>a-b);return arr.length?(arr[(arr.length-1)>>1]+arr[arr.length>>1])/2:null;};
-      renderOverviewLiquidityKpis(d,chosen,windowMinutes,status);
+      renderOverviewLiquidityKpis(d,chosen,summaryWindowMinutes,status);
       document.querySelector('#overview-symbol-label').textContent=spreadSymbol==='__all__'?'Tất cả mã':spreadSymbol;
       const chartRows=(profileData.profile||[]).map(p=>({minute:p.minute,spread_bps:p.median_spread_bps,total_depth_value:p.median_total_depth_value,queue_imbalance:p.median_queue_imbalance,sample_count:p.symbols_count,snapshot_count:p.snapshot_count}));
       const allMode=spreadSymbol==='__all__',line=[{name:allMode?'Trung vị giữa các mã':'Mã '+spreadSymbol,rows:chartRows,color:'#008A45'}];
@@ -1143,18 +1152,19 @@
       const liveMarket=['IN_SESSION','LUNCH_BREAK'].includes(status.market_state);
       if(!liveMarket)overviewChartHeading('imbalance-chart',allMode?'Mất cân bằng trung vị toàn bộ mã':`Mất cân bằng mua/bán · ${spreadSymbol}`,`Chỉ số từ cùng bar một phút đã hoàn tất`);
       lineChart(document.querySelector('#spread-chart'),line,'spread_bps','Spread trung vị (điểm cơ bản, bps)');
-      if(liveMarket){const breadthNode=document.querySelector('#imbalance-chart');if(breadthNode)breadthNode.innerHTML='<div class="widget-skeleton" aria-label="Đang tải độ rộng thị trường"></div>';}
+      if(liveMarket){const breadthNode=document.querySelector('#imbalance-chart');if(breadthNode)breadthNode.innerHTML='<div class="empty-state">Độ rộng được tải từ phiên SSI đã hoàn tất gần nhất khi mở tab này.</div>';}
       else lineChart(document.querySelector('#imbalance-chart'),line,'queue_imbalance','Mất cân bằng bid/ask (tỷ lệ)');
       overviewCoreRendered=true;
-      if(liveMarket)loadLiveMarketBreadthChart(status);
       const method='Mỗi phút: lấy trung vị snapshot hợp lệ của từng mã, rồi lấy trung vị giữa các mã. Hai biểu đồ spread dùng cùng tập bar, cùng cách tính và cùng số mã tham gia; phút hiện tại chưa hoàn tất bị loại.';
       setChartNote('spread-chart',`${allMode?'Tất cả mã. ':`Chỉ ${spreadSymbol}. `}${method} Số mã tham gia hiển thị khi rê chuột.`);
       if(!liveMarket)setChartNote('imbalance-chart',`${allMode?'Tất cả mã. ':`Chỉ ${chosen}. `}${method} Dương nghiêng về khối lượng bid, âm nghiêng về ask.`);
       const freshness=!status.market_session_expected?'Ngoài giờ liên tục; đang xem các bar SSI đã hoàn tất gần nhất.':status.processing_delayed?'Luồng SSI đang nhận dữ liệu nhưng bộ lưu có độ trễ.':'SSI đang trong phiên liên tục.';
-      const context=document.querySelector('#overview-data-context');if(context)context.textContent=`${freshness} Spread, độ sâu và bản đồ dùng dữ liệu SSI của phiên đã hoàn tất gần nhất (${formatVnDate(overviewDataStore.latestCompletedSessionDate||profileData.session_date||'')}); độ rộng thị trường, xếp hạng và thanh khoản thị trường tiếp tục cập nhật realtime khi đang giao dịch. KPI vẫn lấy quote mới nhất trong cửa sổ ${windowMinutes} phút.`;
+      const context=document.querySelector('#overview-data-context');if(context)context.textContent=`${freshness} Spread, độ sâu và bản đồ dùng dữ liệu SSI của phiên đã hoàn tất gần nhất (${formatVnDate(overviewDataStore.latestCompletedSessionDate||profileData.session_date||'')}); biểu đồ độ rộng tăng/giảm nằm trong tab lịch sử và không làm mới realtime. Xếp hạng và thanh khoản thị trường tiếp tục cập nhật realtime khi đang giao dịch. KPI vẫn lấy quote mới nhất trong cửa sổ ${windowMinutes} phút.`;
       const reading=document.querySelector('#imbalance-reading');if(reading&&!liveMarket){const value=med(valid.map(r=>r.queue_imbalance));reading.textContent=value==null?'Chưa đủ quote hợp lệ để diễn giải.':Math.abs(value)<.1?'Khối lượng hai phía tương đối cân bằng ở quote mới nhất mỗi mã.':value>0?`Khối lượng bid trội hơn, trung vị ${num(value,3)}.`:`Khối lượng ask trội hơn, trung vị ${num(value,3)}.`;}
       const analysis=document.querySelector('#overview-analysis');if(analysis)analysis.textContent=`Phạm vi KPI: ${num(active.length,0)} mã có quote trong cửa sổ, ${num(valid.length,0)} quote hợp lệ (mỗi mã tối đa một quote mới nhất). Phạm vi biểu đồ: bar một phút đã hoàn tất trong ${windowMinutes} phút. Nguồn SSI FastConnect; đơn vị và phép tính được ghi dưới từng biểu đồ.`;
       scheduleOverviewBackground(windowMinutes,status,profileData);
+      if(document.querySelector('[data-overview-saved-tab="breadth"][aria-selected="true"]'))void loadSavedMarketBreadthChart(status);
+      if(document.querySelector('[data-overview-saved-tab="market-history"][aria-selected="true"]')){void historicalPriceChart(chosen,500);void loadSavedOhlcLeaders(status);}
     }catch(e){const node=document.querySelector('#spread-chart');if(overviewCoreRendered){const panel=document.querySelector('#overview-ranking');if(panel&&!panel.querySelector('.ranking-board'))panel.innerHTML='<div class="ranking-empty">Bảng xếp hạng đang tải chưa thành công; dữ liệu biểu đồ vẫn được giữ.</div>';}else{const hasPrior=!!node?.dataset.widgetReady;if(hasPrior){for(const url of ['/api/overview','/api/market-depth','/api/rankings','/api/intraday-profile','/api/trades','/api/market-leaders'])setOverviewWidgetState(url,'stale');}else if(node)node.innerHTML='<div class="empty-state research-retry"><span>Chưa tải được biểu đồ thanh khoản trong cửa sổ đã chọn.</span><button type="button" class="button button-secondary" id="retry-overview">Thử lại</button></div>';}}
     })().finally(()=>{overviewRefreshPromise=null;if(overviewRefreshQueued){overviewRefreshQueued=false;setTimeout(()=>void enhancedOverview(),0);}});
     return overviewRefreshPromise;
@@ -1206,7 +1216,22 @@
         const h=history,latestPrice=h?.latest,prior=h?.prior;
         analysis.innerHTML=`<span class="eyebrow">DIỄN GIẢI DỮ LIỆU</span><h2>${esc(company?.name||ticker)} · ${esc(ticker)}</h2><p>${esc(stateText[d.state]||'Chưa đủ dữ liệu để xác định trạng thái quote.')}${k?.spread_percentile==null?' Chưa đủ lịch sử cùng pha để tính phân vị spread.':` Spread hiện tại ở phân vị ${num(k.spread_percentile,0)}% trên ${num(k.spread_baseline_count,0)} bar baseline.`}</p><p>${latestPrice?`OHLC gần nhất: ${esc(formatVnDate(latestPrice.trading_date))} đóng cửa ${num(latestPrice.close_price,0)} đồng; khối lượng ${num(latestPrice.volume,0)} cổ phiếu. Có giao dịch trong ${num(h.sessions_with_trades_in_last_5,0)} trên 5 phiên gần nhất; lần giao dịch gần nhất ${esc(h.last_trade_date?formatVnDate(h.last_trade_date):'—')}.`:'Chưa có dữ liệu OHLC ngày đã lưu.'}</p><p>Biểu đồ chỉ thể hiện ${esc(ticker)}. Baseline dùng các bar phút hợp lệ của chính mã này, cùng pha phiên và các phiên trước; biểu đồ độ sâu dùng giá trị niêm yết top 3 bid và ask. Mọi khối trên trang dùng cùng mốc ${window.fmtTime(d.as_of)} giờ Việt Nam.</p>`;
       }
-      const alerts=widget('alerts')||[];const alertBox=document.querySelector('#detail-alerts');if(alertBox)alertBox.innerHTML=alerts.length?window.table(['Loại','Mức','Thời điểm','Diễn giải'],alerts.slice(0,10).map(a=>[esc(a.alert_type),esc(a.severity),esc(fmtDateTime(a.triggered_at)),esc(a.explanation)])):'<div class="empty-state">Không có cảnh báo đang hoạt động cho mã này.</div>';
+      const alerts=widget('alerts')||[],alertContext=d.alert_context||{},alertBox=document.querySelector('#detail-alerts');
+      if(alertBox){
+        const fallback=alertContext.mode==='ohlc_fallback';
+        const ohlcDate=alertContext.fallback_ohlc_date?formatVnDate(alertContext.fallback_ohlc_date):null;
+        const sessionDate=alertContext.latest_bar_session?formatVnDate(alertContext.latest_bar_session):null;
+        const lagSeconds=alertContext.fallback_reason==='live_quote_stale'?alertContext.quote_age_seconds:alertContext.processing_lag_seconds;
+        const reason=alertContext.fallback_reason==='no_orderbook_bar'?'Chưa có bar sổ lệnh mới nhất.':alertContext.fallback_reason==='live_quote_stale'?'Quote SSI quá cũ trong phiên.':'Chưa xác nhận đã đánh giá xong bar sổ lệnh mới nhất.';
+        const contextNote=fallback?`${reason}${lagSeconds!=null?` Độ trễ khoảng ${num(lagSeconds,0)} giây.`:''} Đang lấy mốc OHLC SSI gần nhất${ohlcDate?` (${ohlcDate})`:''}${alertContext.fallback_ohlc_close!=null?`; đóng cửa ${num(alertContext.fallback_ohlc_close,0)} đồng`:''}${alertContext.fallback_ohlc_volume!=null?`; khối lượng ${num(alertContext.fallback_ohlc_volume,0)} cổ phiếu`:''}. OHLC không có spread/độ sâu nên không suy diễn cảnh báo thanh khoản từ dữ liệu này.`:`Cảnh báo chỉ lấy từ bar sổ lệnh SSI của phiên gần nhất${sessionDate?` (${sessionDate})`:''}${alertContext.evaluated_through?` · đã đánh giá đến ${window.fmtTime(alertContext.evaluated_through)}`:''}.`;
+        const contextHtml=`<div class="detail-alert-context${fallback?' is-fallback':''}" role="status">${esc(contextNote)}</div>`;
+        const alertTable=alerts.length?window.table(['Loại cảnh báo','Mức độ','Thời điểm','Diễn giải'],alerts.slice(0,10).map(a=>{
+          const severity=String(a.severity||'medium').toLowerCase(),severityLabel=({low:'Thấp',medium:'Trung bình',high:'Cao'})[severity]||severity;
+          return [`<span class="detail-alert-kind">${esc(alertName(a.alert_type))}</span>`,`<span class="detail-alert-severity severity-${esc(severity)}">${esc(severityLabel)}</span>`,esc(fmtDateTime(a.triggered_at)),esc(a.explanation)];
+        })).replace('<div class="table-wrap">','<div class="table-wrap detail-alert-table-wrap">'):
+          `<div class="empty-state detail-alert-empty"><span class="detail-alert-empty-mark">${fallback?'i':'✓'}</span><b>${fallback?'Chưa thể xác nhận cảnh báo thanh khoản phiên mới nhất':'Phiên gần nhất chưa có cảnh báo đang hoạt động'}</b><small>${fallback?'Mốc OHLC lịch sử chỉ cung cấp giá và khối lượng; cảnh báo spread/độ sâu cần dữ liệu sổ lệnh đã được đánh giá.':'Cảnh báo mới sẽ xuất hiện khi bar SSI của phiên được đánh giá đủ điều kiện.'}</small></div>`;
+        alertBox.innerHTML=contextHtml+alertTable;
+      }
       const historyRows=history?.rows||[],historyTable=document.querySelector('#detail-history-table'),historySummary=document.querySelector('#detail-history-summary');if(historySummary)historySummary.textContent=historyRows.length?`${historyRows.length} phiên · ${num(history?.sessions_with_trades_in_last_5,0)}/5 phiên có giao dịch · gần nhất ${history?.last_trade_date?formatVnDate(history.last_trade_date):'—'}`:'Chưa có OHLC lịch sử';if(historyTable){const recent=historyRows.slice(-30).reverse();historyTable.innerHTML=recent.length?window.table(['Ngày','Mở cửa','Cao nhất','Thấp nhất','Đóng cửa','Khối lượng','Ghi chú'],recent.map((r,i)=>{const prev=recent[i+1],gap=prev&&Math.abs((new Date(r.trading_date)-new Date(prev.trading_date))/86400000)>4;return [esc(formatVnDate(r.trading_date)),num(r.open_price,0),num(r.high_price,0),num(r.low_price,0),num(r.close_price,0),num(r.volume,0),gap?'Có khoảng trống lịch ngày':''];})):'<div class="empty-state">Chưa có giá lịch sử được lưu cho mã này.</div>';}
       
       window.latestBookwalkSnapshot=latest;
@@ -1239,6 +1264,7 @@
   }
   function bind(){
     syncChartHistoryButtons();
+    bindOverviewChartTabs();
     let overviewFilterTimer=0;
     const closeCustomRange=()=>{const panel=document.querySelector('#overview-custom-range-popover'),button=document.querySelector('#overview-custom-toggle');if(panel)panel.hidden=true;button?.setAttribute('aria-expanded','false');};
     const queueOverviewRefresh=()=>{window.clearTimeout(overviewFilterTimer);for(const entry of overviewDataStore.inflight.values())entry.controller.abort();overviewDataStore.inflight.clear();overviewDataStore.generation++;overviewDataStore.filterKey=overviewFilterKey();overviewFilterTimer=window.setTimeout(()=>void refreshOverviewForFilter(),300);};
@@ -1251,10 +1277,11 @@
     document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.querySelector('#overview-custom-range-popover')?.hidden)closeCustomRange();if(event.key==='Enter'&&event.target?.matches?.('#overview-history-from,#overview-history-to')){event.preventDefault();document.querySelector('#overview-history-apply')?.click();}});
     ['#overview-history-from','#overview-history-to'].forEach(selector=>document.querySelector(selector)?.addEventListener('input',event=>maskDateInput(event.target)));
     document.querySelector('#market-liquidity-board')?.addEventListener('change',()=>void loadMarketLiquidity(state.status,true));
-    document.querySelector('#ranking-limit')?.addEventListener('change',()=>baseRankings?.());
     document.querySelector('#ranking-board')?.addEventListener('change',()=>baseRankings?.());
     document.addEventListener('click',event=>{if(event.target?.closest?.('[data-load-turnover-history]')){turnoverHistoryRequested=true;void loadMarketTurnover();return;}const historyButton=event.target?.closest?.('[data-overview-history]');if(historyButton){const key=historyButton.dataset.overviewHistory;if(key in chartHistoryMode){chartHistoryMode[key]=!chartHistoryMode[key];syncChartHistoryButtons();if(key==='spread')void loadSpreadProfileView();else if(key==='depth')void loadOverviewDepth(Number(document.querySelector('#overview-limit')?.value||60));}return;}if(event.target?.closest?.('[data-retry-spread]')){void loadSpreadProfileView();return;}if(event.target?.id==='retry-market-turnover'){void loadMarketTurnover();return;}const button=event.target?.closest?.('[data-turnover-metric]');if(!button)return;const metric=button.dataset.turnoverMetric;if(!['value','volume'].includes(metric)||metric===turnoverMetric)return;turnoverMetric=metric;turnoverSignature='';loadMarketTurnover();});
     document.addEventListener('click',async event=>{
+      const snapshotWindowButton=event.target?.closest?.('[data-overview-window-preset]');
+      if(snapshotWindowButton){const minutes=Number(snapshotWindowButton.dataset.overviewWindowPreset);if(![30,60].includes(minutes))return;const hidden=document.querySelector('#overview-limit');if(hidden)hidden.value=String(minutes);overviewDataStore.filters.chartWindow=minutes;document.querySelectorAll('[data-overview-window]').forEach(node=>node.value=String(minutes));liquidityMapCache=null;syncOverviewUrl();updateOverviewFilterPresentation();queueOverviewRefresh();return;}
       const overviewPreset=event.target?.closest?.('[data-overview-range]');
       if(overviewPreset){
         const range=overviewPreset.dataset.overviewRange,selection=String(Date.now())+Math.random();window.__sliOverviewPresetSelection=selection;
@@ -1309,30 +1336,32 @@
     ['#detail-history-from','#detail-history-to'].forEach(selector=>document.querySelector(selector)?.addEventListener('change',()=>document.querySelectorAll('[data-detail-range]').forEach(button=>button.classList.remove('active'))));
     document.addEventListener('click',async event=>{
       const preset=event.target?.closest?.('[data-history-range]');
-      if(preset){await loadOverviewDateBounds();setHistoryRange(preset.dataset.historyRange);const chosen=document.querySelector('#overview-symbol')?.value||'__all__';if(chosen!=='__all__')historicalPriceChart(chosen,10000);return;}
+      if(preset){await loadOverviewDateBounds();setHistoryRange(preset.dataset.historyRange);const chosen=document.querySelector('#overview-symbol')?.value||'__all__';if(chosen!=='__all__')historicalPriceChart(chosen,500);return;}
       if(event.target?.id==='history-apply-dates'){
         const from=document.querySelector('#history-from-date')?.value,to=document.querySelector('#history-to-date')?.value,note=document.querySelector('#historical-price-note'),chosen=document.querySelector('#overview-symbol')?.value||'__all__';
         if(from&&to&&from>to){if(note)note.textContent='Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.';return;}
-        historyRange='custom';document.querySelectorAll('[data-history-range]').forEach(button=>button.classList.remove('active'));if(chosen!=='__all__')historicalPriceChart(chosen,10000);
+        historyRange='custom';document.querySelectorAll('[data-history-range]').forEach(button=>button.classList.remove('active'));if(chosen!=='__all__')historicalPriceChart(chosen,500);
       }
     });
     ['#history-from-date','#history-to-date'].forEach(selector=>document.querySelector(selector)?.addEventListener('change',()=>{
       historyRange='custom';document.querySelectorAll('[data-history-range]').forEach(button=>button.classList.remove('active'));
     }));
-    document.addEventListener('click',e=>{if(e.target?.closest?.('[data-retry-liquidity-map]')){liquidityMapCache=null;loadResearchPanels(null,Number(document.querySelector('#overview-limit')?.value||60));}});
+    document.addEventListener('click',e=>{if(e.target?.closest?.('[data-retry-liquidity-map]')){liquidityMapCache=null;loadResearchPanels(null,Number(document.querySelector('#overview-limit')?.value||60),overviewDataStore.status||state.status||window.MarketClock?.get?.()||{},{map:true});}});
   }
   function init(){
     setupMarketBackground();addBrandAndNavigation();
     try{bind();}catch(error){console.error('Không thể khởi tạo một số điều khiển giao diện.',error);}
     document.addEventListener('click',event=>{if(!event.target?.closest?.('.rank-symbol')&&!event.target?.closest?.('#overview-ranking-tooltip'))hideRankingPopover();});
+    document.querySelector('#overview-symbol')?.addEventListener('focus',populateOverviewSymbolOptions);
+    document.querySelector('#overview-symbol')?.addEventListener('pointerdown',populateOverviewSymbolOptions);
     document.addEventListener('keydown',event=>{if(event.key==='Escape')hideRankingPopover();});
     window.renderOverviewSpreadRanking=renderOverviewSpreadRanking;
     window.enhancedOverviewInstalled=true;
     window.loadOverview=enhancedOverview;window.loadDetail=enhancedDetail;window.loadRankings=enhancedRankings;
-    window.loadAlerts=enhancedAlerts;window.loadMethodology=enhancedMethodology;
+    window.loadMethodology=enhancedMethodology;
     let refreshing=false,liveOverviewRefreshPromise=null;
-    window.refreshLiveOverview=()=>{if(state.route!=='overview'||document.hidden)return Promise.resolve();if(liveOverviewRefreshPromise)return liveOverviewRefreshPromise;const meta=window.MarketClock?.get?.()||{},status={...meta,market_state:meta.market_state||meta.state},windowMinutes=Number(document.querySelector('#overview-limit')?.value||overviewDataStore.filters.chartWindow||60),tasks=[loadOverviewRanking(windowMinutes,status),loadMarketLiquidity(status)];if(overviewDataStore.filters.preset==='latest')tasks.push(loadLiveMarketBreadthChart(status));liveOverviewRefreshPromise=Promise.allSettled(tasks).finally(()=>{liveOverviewRefreshPromise=null;});return liveOverviewRefreshPromise;};
-    window.enhancedRefresh=async()=>{if(refreshing)return;refreshing=true;try{if(state.route==='overview')await enhancedOverview();if(state.route==='detail')await enhancedDetail();if(state.route==='rankings')await enhancedRankings();if(state.route==='alerts')await enhancedAlerts();if(state.route==='watchlist')await window.loadWatchlist?.(true,true);}finally{refreshing=false;}};
+    window.refreshLiveOverview=()=>{if(state.route!=='overview'||document.hidden)return Promise.resolve();if(liveOverviewRefreshPromise)return liveOverviewRefreshPromise;const meta=window.MarketClock?.get?.()||{},status={...meta,market_state:meta.market_state||meta.state},windowMinutes=Number(document.querySelector('#overview-limit')?.value||overviewDataStore.filters.chartWindow||60),tasks=[loadOverviewRanking(windowMinutes,status),loadMarketLiquidity(status)];liveOverviewRefreshPromise=Promise.allSettled(tasks).finally(()=>{liveOverviewRefreshPromise=null;});return liveOverviewRefreshPromise;};
+    window.enhancedRefresh=async()=>{if(refreshing)return;refreshing=true;try{if(state.route==='overview')await enhancedOverview();if(state.route==='detail')await enhancedDetail();if(state.route==='rankings')await enhancedRankings();if(state.route==='watchlist')await window.loadWatchlist?.(true,true);}finally{refreshing=false;}};
     let lastMarketRefreshKey='';
     window.MarketClock?.subscribe(meta=>{const key=[meta?.state||meta?.market_state,meta?.phase,meta?.session_date].join('|');if(!key||key===lastMarketRefreshKey)return;lastMarketRefreshKey=key;window.enhancedRefresh();});
     if(!document.querySelector('#application').classList.contains('hidden'))window.setRoute(state.route||'overview');
@@ -1341,8 +1370,8 @@
     document.addEventListener('DOMContentLoaded',init,{once:true});
   }else{init();}
 
-  document.addEventListener('input',e=>{if(e.target?.id==='history-symbol-search'){clearTimeout(historyTimer);historyTimer=setTimeout(()=>{historySearch=e.target.value.trim();historyPage=1;const exact=state.symbols.find(symbol=>symbol.toUpperCase()===historySearch.toUpperCase());const selector=document.querySelector('#overview-symbol');if(exact&&selector){selector.value=exact;enhancedOverview();}else{if(selector)selector.value='__all__';historicalPriceChart('__all__',10000);}},250);}});
-  document.addEventListener('click',e=>{const symbolButton=e.target?.closest?.('[data-history-symbol]');if(symbolButton){const symbol=symbolButton.dataset.historySymbol,selector=document.querySelector('#overview-symbol'),search=document.querySelector('#history-symbol-search');if(selector)selector.value=symbol;if(search)search.value=symbol;historySearch=symbol;enhancedOverview();return;}if(e.target?.id==='history-prev'){historyPage=Math.max(1,historyPage-1);historicalPriceChart('__all__',10000);}if(e.target?.id==='history-next'){historyPage++;historicalPriceChart('__all__',10000);}});
+  document.addEventListener('input',e=>{if(e.target?.id==='history-symbol-search'){clearTimeout(historyTimer);historyTimer=setTimeout(()=>{historySearch=e.target.value.trim();historyPage=1;const exact=state.symbols.find(symbol=>symbol.toUpperCase()===historySearch.toUpperCase());const selector=document.querySelector('#overview-symbol');if(exact&&selector){selector.value=exact;enhancedOverview();}else{if(selector)selector.value='__all__';historicalPriceChart('__all__',500);}},250);}});
+  document.addEventListener('click',e=>{const symbolButton=e.target?.closest?.('[data-history-symbol]');if(symbolButton){const symbol=symbolButton.dataset.historySymbol,selector=document.querySelector('#overview-symbol'),search=document.querySelector('#history-symbol-search');if(selector)selector.value=symbol;if(search)search.value=symbol;historySearch=symbol;enhancedOverview();return;}if(e.target?.id==='history-prev'){historyPage=Math.max(1,historyPage-1);historicalPriceChart('__all__',500);}if(e.target?.id==='history-next'){historyPage++;historicalPriceChart('__all__',500);}});
 })();
 
 

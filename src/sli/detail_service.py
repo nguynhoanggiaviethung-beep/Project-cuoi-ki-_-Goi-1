@@ -137,6 +137,8 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
     history_load = _independent(lambda: database.fetch_historical_prices(ticker, limit=history_limit, source="ssi"))
     alert_load = _independent(lambda: [item for item in database.fetch_alerts(source, limit=500, symbol=ticker)
                                       if item.get("status") == "active"])
+    latest_bar_load = _independent(lambda: database.fetch_bars(source, symbol=ticker, limit=1))
+    alert_state_load = _independent(lambda: database.fetch_alert_evaluation_state(source, ticker))
     bar_start=f"{from_date}T00:00:00" if from_date else None
     bar_end=f"{to_date}T23:59:59" if to_date else None
     bars_load = _independent(lambda: database.fetch_bars(source, symbol=ticker, limit=50000,
@@ -197,6 +199,33 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
     active_alerts = alert_load["data"] or []
     latest_price = price_rows[-1] if price_rows else None
     prior_price = price_rows[-2] if len(price_rows) > 1 else None
+    latest_bar = (latest_bar_load["data"] or [None])[-1]
+    alert_state = alert_state_load["data"] or None
+    latest_bar_at = _stamp((latest_bar or {}).get("minute_vn"))
+    evaluated_at = _stamp((alert_state or {}).get("last_evaluated_minute"))
+    alert_processing_lag = max(0.0, (latest_bar_at - evaluated_at).total_seconds()) if latest_bar_at and evaluated_at else None
+    live_quote_stale = live_phase and state in {"stale", "no_quote"}
+    alert_data_lagging = bool(live_quote_stale or not latest_bar or evaluated_at is None
+                              or alert_processing_lag is None
+                              or alert_processing_lag > config.STALE_AFTER_SECONDS)
+    latest_bar_session = (latest_bar or {}).get("session_date")
+    session_alerts = [item for item in active_alerts
+                      if latest_bar_session and str(item.get("triggered_at") or "")[:10] == latest_bar_session]
+    alert_fallback_reason = ("live_quote_stale" if live_quote_stale else "no_orderbook_bar" if not latest_bar
+                             else "not_evaluated" if evaluated_at is None else "evaluation_lag"
+                             if alert_data_lagging else None)
+    alert_context = {
+        "mode": "ohlc_fallback" if alert_data_lagging else "latest_orderbook_session",
+        "fallback_reason": alert_fallback_reason,
+        "latest_bar_session": latest_bar_session,
+        "latest_bar_at": (latest_bar or {}).get("minute_vn"),
+        "evaluated_through": (alert_state or {}).get("last_evaluated_minute"),
+        "processing_lag_seconds": round(alert_processing_lag, 1) if alert_processing_lag is not None else None,
+        "quote_age_seconds": round(age, 1) if age is not None else None,
+        "fallback_ohlc_date": (latest_price or {}).get("trading_date") if alert_data_lagging else None,
+        "fallback_ohlc_close": (latest_price or {}).get("close_price") if alert_data_lagging else None,
+        "fallback_ohlc_volume": (latest_price or {}).get("volume") if alert_data_lagging else None,
+    }
     active_dates = {str(row.get("trading_date")) for row in price_rows if row.get("volume") and float(row["volume"]) > 0}
     recent_dates = sorted(active_dates, reverse=True)[:5]
     last_trade_date = max(active_dates) if active_dates else None
@@ -254,7 +283,7 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
         "ask_depth_value": (latest or {}).get("ask_depth_value"),
         "depth_percentile": depth_percentile if baseline_eligible else None,
         "depth_baseline_count": len(depth_values), "baseline_session_count": baseline_session_count, "queue_imbalance": (latest or {}).get("queue_imbalance"),
-        "value_imbalance": (latest or {}).get("value_imbalance"), "active_alert_count": len(active_alerts),
+        "value_imbalance": (latest or {}).get("value_imbalance"), "active_alert_count": len(session_alerts) if not alert_data_lagging else 0,
     })
     result["widgets"]["charts"] = _independent(lambda: {
         "window_sessions": max(1, min(int(window_sessions), 20)), "session_dates": sorted(selected_sessions),
@@ -273,7 +302,8 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
         "spread_baseline_p25": percentile(spread_values, .25) if baseline_eligible else None,
         "spread_baseline_p90": percentile(spread_values, .90) if baseline_eligible else None,
     })
-    result["widgets"]["alerts"] = _independent(lambda: active_alerts)
+    result["widgets"]["alerts"] = _independent(lambda: [] if alert_data_lagging else session_alerts)
+    result["alert_context"] = alert_context
     result["widgets"]["history"] = _independent(lambda: {
         "rows": price_rows, "latest": latest_price, "prior": prior_price,
         "sessions_with_trades_in_last_5": len(recent_dates), "last_trade_date": last_trade_date,
@@ -289,4 +319,9 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
         result["widgets"]["history"] = history_load
     if alert_load["status"] != "ready":
         result["widgets"]["alerts"] = alert_load
+    if latest_bar_load["status"] != "ready" or alert_state_load["status"] != "ready":
+        result["alert_context"] = {**alert_context, "mode": "ohlc_fallback",
+                                   "fallback_ohlc_date": (latest_price or {}).get("trading_date"),
+                                   "fallback_ohlc_close": (latest_price or {}).get("close_price"),
+                                   "fallback_ohlc_volume": (latest_price or {}).get("volume")}
     return result

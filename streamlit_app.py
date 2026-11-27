@@ -12,7 +12,7 @@ import requests
 import streamlit as st
 
 API_BASE = os.getenv("SLI_API_BASE", "http://127.0.0.1:8000").rstrip("/")
-TIMEOUT = (2, 25)
+TIMEOUT = (2, 12)
 NAV = ["Tổng quan", "Danh mục", "Chi tiết mã", "Xếp hạng", "Cảnh báo", "Dữ liệu"]
 
 st.set_page_config(page_title="Stock Liquidity Intelligence", page_icon="📈", layout="wide")
@@ -43,7 +43,7 @@ if os.getenv("SLI_NATIVE_STREAMLIT_UI", "0").strip() != "1":
         ])
         embed_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
         try:
-            response = requests.get(f"{API_BASE}/api/status", timeout=(2, 8))
+            response = requests.get(f"{API_BASE}/api/status", timeout=(2, 5))
             response.raise_for_status()
             db_status = response.json()
             db_stamp = db_status.get("last_persisted_at") or db_status.get("last_data_at")
@@ -53,9 +53,11 @@ if os.getenv("SLI_NATIVE_STREAMLIT_UI", "0").strip() != "1":
             else:
                 db_stamp = "chưa có bản ghi"
         except (requests.RequestException, ValueError, TypeError):
+            db_status = {}
             db_stamp = "chưa đọc được trạng thái database"
 
-        st.caption(f"Trang tự cập nhật mỗi 15 phút · Bản ghi database gần nhất: {db_stamp}")
+        feed_label = "Realtime đã xác minh" if db_status.get("realtime_verified") is True else "Ngoài phiên · dữ liệu SSI đã lưu" if db_status.get("feed_state") == "outside_session" else "Chưa xác minh dữ liệu realtime"
+        st.caption(f"Trang tự cập nhật mỗi 15 phút · {feed_label} · Bản ghi database gần nhất: {db_stamp}")
         st.iframe(
             embed_url,
             width="stretch",
@@ -106,7 +108,10 @@ st.markdown("""
 [data-testid="stDataFrame"] { border:1px solid var(--sli-line); border-radius:11px; overflow:hidden; }
 [data-testid="stAlert"] { border-radius:11px; }
 .sli-status-strip { display:flex; align-items:center; gap:10px; margin:12px 0 20px; padding:11px 16px; border:1px solid rgba(112,225,151,.24); border-radius:10px; background:rgba(2,28,18,.84); color:#e7f4e9; font-size:12px; font-weight:650; }
-.sli-status-strip .status-dot { width:9px; height:9px; flex:none; border-radius:50%; background:#00a650; box-shadow:0 0 0 4px rgba(0,166,80,.18); }
+.sli-status-strip .status-dot { width:9px; height:9px; flex:none; border-radius:50%; background:#c58a1a; box-shadow:0 0 0 4px rgba(197,138,26,.18); }
+.sli-status-strip .status-dot.status-live { background:#00a650; box-shadow:0 0 0 4px rgba(0,166,80,.18); }
+.sli-status-strip .status-dot.status-idle { background:#87978f; box-shadow:0 0 0 4px rgba(135,151,143,.18); }
+.sli-status-strip .status-dot.status-error { background:#df5148; box-shadow:0 0 0 4px rgba(223,81,72,.18); }
 [data-testid="stPlotlyChart"], [data-testid="stVegaLiteChart"] { border-radius:12px; overflow:hidden; }
 @media(max-width:760px) { [data-testid="stMainBlockContainer"] { padding:0 .65rem 2rem; } .sli-masthead { margin:0 -.65rem; padding:17px 10px 14px; } [data-testid="stRadio"] > div[role="radiogroup"] { padding:0 4px; } [data-testid="stRadio"] label { padding:10px 11px!important; font-size:12px!important; } }
 </style>
@@ -207,6 +212,7 @@ st.markdown("""
   <div class="kicker">Vi cấu trúc thị trường · Bảng điều khiển nghiên cứu</div>
   <h1>Stock Liquidity Intelligence</h1>
   <p>Đo lường và diễn giải thanh khoản niêm yết theo thời gian</p>
+  <p>Dành cho nhà đầu tư tự nghiên cứu thanh khoản; hỗ trợ quan sát, không đưa khuyến nghị mua bán.</p>
   <div class="accent"></div>
 </div>
 """, unsafe_allow_html=True)
@@ -231,9 +237,14 @@ market_state = str(status.get("market_state") or "UNKNOWN").upper()
 worker = str(status.get("worker_status") or "unknown")
 last_saved = pretty_timestamp(status.get("last_persisted_at") or status.get("last_data_at"))
 last_message = pretty_timestamp(status.get("last_quote_received_at") or status.get("last_message_at"))
-session_label = "TRONG PHIÊN · LIVE" if market_state in {"IN_SESSION", "LUNCH_BREAK"} else "NGOÀI PHIÊN"
-status_line = f"SSI FASTCONNECT · {session_label}   |   Collector: {html.escape(worker)}   |   Quote gần nhất: {html.escape(last_message)}   |   Đã lưu DB: {html.escape(last_saved)}"
-st.markdown(f"<div class='sli-status-strip'><span class='status-dot'></span>{status_line}</div>", unsafe_allow_html=True)
+session_label = "TRONG PHIÊN" if market_state in {"IN_SESSION", "LUNCH_BREAK"} else "NGOÀI PHIÊN"
+verified_live = status.get("realtime_verified") is True and status.get("feed_state") == "live" and market_state == "IN_SESSION"
+worker_active = status.get("worker_process_alive") is True or worker in {"running", "heartbeat_delayed"}
+feed_failed = status.get("feed_state") in {"error", "disconnected", "persistence_error", "persistence_stale", "degraded"}
+status_class = "status-live" if verified_live else "status-idle" if status.get("feed_state") == "outside_session" else "status-error" if feed_failed or (market_state == "IN_SESSION" and not worker_active) else "status-pending"
+feed_label = "ĐANG NHẬN VÀ LƯU REALTIME · ĐÃ XÁC MINH" if verified_live else "NGOÀI PHIÊN · ĐANG XEM DỮ LIỆU ĐÃ LƯU" if status.get("feed_state") == "outside_session" else "ĐANG KẾT NỐI · CHƯA XÁC MINH DỮ LIỆU MỚI" if worker_active else "CHƯA KẾT NỐI / CHƯA LƯU ĐƯỢC DỮ LIỆU"
+status_line = f"SSI FASTCONNECT · {session_label} · {feed_label}   |   Collector: {html.escape(worker)}   |   Quote gần nhất: {html.escape(last_message)}   |   Đã lưu DB: {html.escape(last_saved)}"
+st.markdown(f"<div class='sli-status-strip'><span class='status-dot {status_class}'></span>{status_line}</div>", unsafe_allow_html=True)
 
 if page == "Tổng quan":
     with st.container(key="overview-hero"):

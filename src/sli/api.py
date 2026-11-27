@@ -4,6 +4,7 @@ from functools import lru_cache
 import asyncio
 import ctypes
 import json
+import logging
 import math
 import os
 import subprocess
@@ -25,6 +26,8 @@ from .market_clock import get_clock_now, get_market_state
 from .ranking import attach_rank_movement, calculate_symbol_row, is_rankable_stock, rank_rows
 from .collector import RuntimeState
 
+_LOG = logging.getLogger(__name__)
+
 STATIC_DIR = config.ROOT_DIR / "frontend"
 runtime = RuntimeState()
 _demo_thread = None
@@ -33,6 +36,25 @@ _worker_process = None
 _status_alert_state = {}
 _market_liquidity_baseline_cache = {}
 _market_liquidity_baseline_lock = threading.Lock()
+_ranking_cache = {}
+_ranking_cache_lock = threading.Lock()
+_ranking_compute_locks = {}
+
+
+def _ranking_response_for_limit(response, limit, symbol_query=None):
+    """Return only the rows requested by the client from a cached full result."""
+    result=dict(response)
+    query=str(symbol_query or "").strip().upper()
+    for key in ("lowest_spread","highest_depth","depth_falling","spread_widening","symbols"):
+        rows=response.get(key,[])
+        if query:
+            rows=[row for row in rows if query in str(row.get("symbol","")).upper()]
+        result[key]=rows[:limit]
+    result["matching_symbols"]=len(result["symbols"]) if query else int(response.get("eligible_symbols",0))
+    result["displayed_symbols"]=min(result["matching_symbols"],limit)
+    return result
+_liquidity_map_cache = {}
+_liquidity_map_cache_lock = threading.Lock()
 _status_alert_lock = threading.Lock()
 _health_snapshot = {"worker_run": None, "last_persisted_at": None, "database_busy": True}
 _health_snapshot_lock = threading.Lock()
@@ -51,7 +73,7 @@ def _health_snapshot_loop():
         except Exception:
             busy = True
         heartbeat = ops_status.read_collector_heartbeat()
-        if (worker_run and heartbeat and worker_run.get("ended_at") is None
+        if (worker_run and heartbeat
                 and heartbeat.get("run_id") == worker_run.get("id")):
             state = heartbeat.get("state") if isinstance(heartbeat.get("state"), dict) else {}
             worker_run.update({key: state.get(key) for key in (
@@ -62,7 +84,12 @@ def _health_snapshot_loop():
                 "trade_subscription_status", "trade_subscription_topics", "trade_persistence_status",
                 "last_persisted_at", "trade_messages_received", "trade_messages_saved",
                 "trade_messages_dropped", "trade_messages_filtered", "last_trade_received_at",
-                "last_trade_persisted_at", "queue_depth", "trade_queue_depth")})
+                "last_trade_persisted_at", "queue_depth", "trade_queue_depth",
+                "spool_write_errors", "spool_write_latency_ms_last", "spool_write_latency_ms_p95",
+                "quote_db_write_latency_ms_last", "quote_db_write_latency_ms_p95",
+                "trade_db_write_latency_ms_last", "trade_db_write_latency_ms_p95",
+                "quote_received_per_second", "quote_persisted_per_second",
+                "trade_received_per_second", "trade_persisted_per_second", "spool_size_bytes")})
             worker_run["heartbeat_at"] = heartbeat.get("heartbeat_at")
             worker_run["process_id"] = heartbeat.get("process_id") or worker_run.get("process_id")
         try:
@@ -175,11 +202,20 @@ app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
 
 @app.middleware("http")
-async def sqlite_read_only_for_get(request: Request, call_next):
-    if request.method != "GET":
-        return await call_next(request)
-    with database.read_only_scope():
-        return await call_next(request)
+async def log_api_failures(request: Request, call_next):
+    try:
+        if request.method == "GET":
+            with database.read_only_scope():
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
+    except Exception:
+        # Log the path only; query strings may contain user-provided values.
+        _LOG.exception("Unhandled API request failure method=%s path=%s", request.method, request.url.path)
+        raise
+    if response.status_code >= 500:
+        _LOG.error("API returned HTTP %s method=%s path=%s", response.status_code, request.method, request.url.path)
+    return response
 
 
 def _market_meta(source=None):
@@ -308,6 +344,7 @@ def startup():
         # schema bootstrap or changing WAL mode on the live collector database.
         database.migrate_inv_d_settings()
         database.migrate_inv_c_positions()
+        database.migrate_alert_evaluation_state()
     if not database.fetch_local_watchlists():
         database.create_local_watchlist("Danh mục của tôi")
     # Collector lifecycle is owned by run_collector.py, never by the web app.
@@ -371,6 +408,28 @@ def _serialize_row(row):
     return result
 
 
+def _collector_window(now=None):
+    """Return whether the manually started SSI worker may run now.
+
+    Keep this guard in the API as well as in the worker so the UI never reports
+    a successful start for a process that will immediately exit by schedule.
+    """
+    now = now or datetime.now(config.TIMEZONE)
+    is_trading_day = now.weekday() < 5 and now.date().isoformat() not in config.MARKET_HOLIDAYS
+    start = datetime.strptime("08:55", "%H:%M").time()
+    end = datetime.strptime("15:05", "%H:%M").time()
+    allowed = is_trading_day and start <= now.time() < end
+    if not is_trading_day:
+        message = "Hôm nay không phải ngày giao dịch; có thể kết nối lại từ 08:55 ngày giao dịch tiếp theo."
+    elif now.time() < start:
+        message = "Collector chưa chạy theo lịch; có thể kết nối từ 08:55 hôm nay."
+    elif now.time() >= end:
+        message = "Đã hết giờ thu thập hôm nay; có thể kết nối lại từ 08:55 ngày giao dịch tiếp theo."
+    else:
+        message = "Đang trong khung giờ thu thập SSI."
+    return allowed, message
+
+
 @app.get("/api/status")
 def status():
     state = runtime.snapshot()
@@ -391,7 +450,11 @@ def status():
             "trade_subscription_status","trade_subscription_topics","trade_persistence_status",
             "last_persisted_at","trade_messages_received","trade_messages_saved","trade_messages_dropped",
             "trade_messages_filtered","last_trade_received_at","last_trade_persisted_at","queue_depth",
-            "trade_queue_depth"
+            "trade_queue_depth", "spool_write_errors", "spool_write_latency_ms_last",
+            "spool_write_latency_ms_p95", "quote_db_write_latency_ms_last", "quote_db_write_latency_ms_p95",
+            "trade_db_write_latency_ms_last", "trade_db_write_latency_ms_p95",
+            "quote_received_per_second", "quote_persisted_per_second",
+            "trade_received_per_second", "trade_persisted_per_second", "spool_size_bytes"
         )}
         for key in ("subscription_topics", "subscribed_boards", "trade_subscription_topics"):
             raw = run_summary.get(key)
@@ -433,6 +496,16 @@ def status():
             state.update(mode="ssi", connection_status="disconnected", worker_status=worker_status,
                          worker_process_alive=False, worker_heartbeat_at=worker_run["heartbeat_at"],
                          worker_heartbeat_age_seconds=round(heartbeat_age, 1))
+    # A daily collector run is complete only when its graceful stop was
+    # recorded after both quote and trade queues (including durable spool) drained.
+    state["drain_complete"] = bool(
+        worker_run and worker_run.get("ended_at") and worker_run.get("status") == "stopped"
+        and int(worker_run.get("queue_depth") or 0) == 0
+        and int(worker_run.get("trade_queue_depth") or 0) == 0
+    )
+    state["drain_status"] = "complete" if state["drain_complete"] else (
+        "incomplete" if worker_run and worker_run.get("status") == "drain_incomplete" else "collecting"
+    )
     source = state["mode"]
     latest_received = state.get("last_message_at")
     run_persisted = worker_run.get("last_persisted_at") if worker_run else state.get("last_persisted_at")
@@ -443,6 +516,7 @@ def status():
     # Health polling must not scan historical OHLC or wait behind chart queries.
     # Market phase is derived from the local market clock; history metadata is served elsewhere.
     market_meta=get_market_state(now, "ALL")
+    collector_window_open, collector_window_message = _collector_window(now)
     # SSI may stream during opening/closing auctions as well as continuous
     # trading. Only lunch break and closed market suppress a live-feed check.
     expected_stream = market_meta["state"]=="IN_SESSION"
@@ -529,6 +603,8 @@ def status():
         "next_open_at": market_meta.get("next_open_at"),
         "refresh_seconds": market_meta.get("refresh_seconds"),
         "clock_simulated": market_meta.get("clock_simulated",False),
+        "collector_window_open": collector_window_open,
+        "collector_window_message": collector_window_message,
     })
     if source == "demo":
         state["connection_status"] = "demo"
@@ -545,6 +621,28 @@ def status():
 def price_history(symbol: str | None = None, limit: int = Query(default=10000, ge=1, le=10000),
                  page: int = Query(default=1, ge=1), page_size: int = Query(default=50, ge=1, le=200),
                  search: str | None = None, from_date: str | None = None, to_date: str | None = None):
+    def sync_status(symbols=None):
+        # The after-close worker writes this small status file atomically. Keep
+        # the web read-only and return only rows needed by this page.
+        report_path = config.DB_PATH.parent / "ops" / "daily-ohlc-sync.json"
+        try:
+            if report_path.stat().st_size > 2_000_000:
+                return None
+            with report_path.open("r", encoding="utf-8") as stream:
+                report = json.load(stream)
+            symbol_map = report.get("symbols") if isinstance(report.get("symbols"), dict) else {}
+            selected_symbols = {str(item).upper() for item in (symbols or [])}
+            return {
+                "session_date": report.get("session_date"), "status": report.get("status"),
+                "updated_at": report.get("updated_at"), "completed_at": report.get("completed_at"),
+                "expected": report.get("expected", 0), "present": report.get("present", 0),
+                "missing": report.get("missing", 0), "attempted": report.get("attempted", 0),
+                "message": report.get("message"),
+                "symbols": {key: symbol_map[key] for key in selected_symbols if key in symbol_map},
+            }
+        except (OSError, ValueError, TypeError):
+            return None
+
     selected = symbol.upper() if symbol and symbol.upper() not in ("ALL", "__ALL__") else None
     if selected:
         incomplete_date=_incomplete_session_date()
@@ -552,14 +650,16 @@ def price_history(symbol: str | None = None, limit: int = Query(default=10000, g
                                               start_date=from_date,end_date=to_date)
         return {"source":"ssi","timeframe":"1d","symbols_count":1 if rows else 0,
                 "symbols":[selected] if rows else [],"series_by_symbol":{selected:rows} if rows else {},
+                "history_sync":sync_status([selected]),
                 "pending_session_date":incomplete_date,
-                "note":"Giá OHLC ngày lịch sử từ SSI Market Data API; không phải quote realtime hoặc dữ liệu sổ lệnh."}
+                "note":"Giá OHLC ngày lịch sử từ SSI Market Data API; không phải quote realtime hoặc dữ liệu sổ lệnh. SSI cung cấp giao dịch trực tiếp qua streaming và số liệu tổng hợp ngày; API lịch sử không trả lại từng khớp lệnh theo thời gian."}
     incomplete_date=_incomplete_session_date()
     catalog=database.fetch_latest_historical_page(search=search,page=page,page_size=page_size,source="ssi",exclude_date=incomplete_date)
     return {"source":"ssi","timeframe":"1d","symbols_count":catalog["total"],
             "page":catalog["page"],"page_size":catalog["page_size"],"total":catalog["total"],
-            "rows":catalog["rows"],"pending_session_date":incomplete_date,
-            "note":"Danh mục cổ phiếu thường và OHLC phiên đã đồng bộ từ SSI; phiên đang chờ đồng bộ được giữ khỏi số liệu hiển thị."}
+            "rows":catalog["rows"],"history_sync":sync_status([row["symbol"] for row in catalog["rows"]]),
+            "pending_session_date":incomplete_date,
+            "note":"Danh mục cổ phiếu thường và OHLC phiên đã đồng bộ từ SSI; phiên đang chờ đồng bộ được giữ khỏi số liệu hiển thị. Khớp lệnh từng giao dịch chỉ có từ TradeMessage streaming; SSI REST cung cấp OHLC và tổng hợp ngày, không khôi phục lại time-and-sales lịch sử."}
 
 
 @lru_cache(maxsize=32)
@@ -698,6 +798,13 @@ def _validate_position_payload(payload):
 @app.get("/api/me/positions/live")
 def local_positions_live(participation_pct:int=Query(default=10,ge=5,le=30)):
     return build_positions_live(participation_pct,get_clock_now(),_market_meta("ssi"))
+
+
+@app.get("/api/me/positions")
+def local_positions():
+    """Return saved local positions without waiting for SSI analytics queries."""
+    rows=database.fetch_local_positions()
+    return {"profile":"local","positions":rows,"count":len(rows)}
 
 
 @app.post("/api/me/positions")
@@ -1162,14 +1269,23 @@ def company(symbol: str):
     return {"symbol": ticker, **profile}
 
 
-@app.get("/api/rankings")
-def rankings(limit: int = Query(default=500, ge=1, le=2000), window_minutes: int = Query(default=60,ge=15,le=390),start_at: str | None = None,
+def _rankings_impl(limit: int, window_minutes: int, start_at: str | None,
               end_at: str | None = None, phase: str | None = Query(default=None, pattern="^(OPEN|MID|CLOSE)$"),
-              board: str | None = Query(default=None, pattern="^(HOSE|HNX|UPCOM)$")):
+              board: str | None = Query(default=None, pattern="^(HOSE|HNX|UPCOM)$"),
+              symbol: str | None = None):
     source = _source()
     window_start,window_end=_market_window(window_minutes,source)
     start_at=start_at or window_start
     end_at=end_at or window_end
+    # Cache the expensive computation by filter, not by display row count.
+    # This lets Top 10/25/50 and the overview preview share one ranking run.
+    ranking_key=(source,window_minutes,start_at,end_at,phase,board)
+    ranking_now=time.monotonic()
+    if source in {"live","ssi"}:
+        with _ranking_cache_lock:
+            cached=_ranking_cache.get(ranking_key)
+            if cached and ranking_now-cached[0]<5:
+                return _ranking_response_for_limit(cached[1],limit,symbol)
     minimum_samples = config.RANKING_MIN_BARS if source in {"live", "ssi"} else config.RANKING_MIN_SNAPSHOTS
     comparison_date=None
     comparison_start=None
@@ -1199,7 +1315,9 @@ def rankings(limit: int = Query(default=500, ge=1, le=2000), window_minutes: int
         current_start=datetime.fromisoformat(start_at)
         current_end=datetime.fromisoformat(end_at)
         session_date=current_end.date().isoformat()
-        comparison_date=database.previous_bar_session(source,session_date)
+        # Compare against the immediately preceding calendar session. If its
+        # bars are absent, surface the gap rather than silently jumping back.
+        comparison_date=database.previous_trading_session_date(session_date,board or "HOSE")
         comparison_rows=[]
         if comparison_date:
             if window_minutes>=390:
@@ -1236,18 +1354,60 @@ def rankings(limit: int = Query(default=500, ge=1, le=2000), window_minutes: int
         eligible=ranked["eligible"]
         comparison_eligible_symbols=0
         quote_valid_symbols=len(results)
-    return {"source":source,"sample_window_minutes":window_minutes,"window_start":start_at,"window_end_exclusive":end_at,
+    if comparison_date and comparison_eligible_symbols:
+        rank_change_basis="Cùng khung giờ của phiên giao dịch liền trước, xếp hạng riêng từ bar SSI đã lưu"
+    elif comparison_date:
+        rank_change_basis=f"Phiên giao dịch liền trước {comparison_date} chưa có bar SSI đủ điều kiện để so sánh"
+    else:
+        rank_change_basis="Chưa xác định được phiên giao dịch liền trước để so sánh"
+    for key in ("highest_depth","depth_falling","spread_widening"):
+        ranked[key]=[dict(row,rank=index+1) for index,row in enumerate(ranked[key])]
+    response={"source":source,"sample_window_minutes":window_minutes,"window_start":start_at,"window_end_exclusive":end_at,
         "minimum_eligible_samples":minimum_samples,"minimum_snapshots":0,
         "candidate_symbols":len(results),"catalog_symbols":catalog_count,"symbols_with_window_bars":bar_symbols,
         "symbols_with_valid_quotes":quote_valid_symbols,"eligible_symbols":len(eligible),
         "displayed_symbols":min(len(eligible),limit),"one_tick_count":ranked["one_tick_count"],
         "one_tick_share":ranked["one_tick_share"],"filter":{"start_at":start_at,"end_at":end_at,"phase":phase,"board":board},
-        "rank_change_basis":"Cùng khung giờ của phiên giao dịch trước, xếp hạng riêng từ bar SSI đã lưu" if comparison_date else "Chưa có bar phiên trước để so sánh",
+        "rank_change_basis":rank_change_basis,
+        "comparison_data_available":bool(comparison_eligible_symbols),
         "comparison_session_date":comparison_date,"comparison_eligible_symbols":comparison_eligible_symbols,
         "comparison_window_start":comparison_start,"comparison_window_end_exclusive":comparison_end,
-        "lowest_spread":ranked["lowest_spread"][:limit],"highest_depth":ranked["highest_depth"][:limit],
-        "depth_falling":ranked["depth_falling"][:limit],"spread_widening":ranked["spread_widening"][:limit],
-        "symbols":eligible[:limit],"note":"Xếp hạng dùng bar 1 phút hợp lệ trong cửa sổ chung; chỉ lấy bar của phiên khớp liên tục (loại ATO/ATC và giờ nghỉ trưa). Mức đổi hạng đối chiếu cùng khung giờ phiên giao dịch trước; thiếu bar thì ghi chưa đủ dữ liệu."}
+        "lowest_spread":ranked["lowest_spread"][:2000],"highest_depth":ranked["highest_depth"][:2000],
+        "depth_falling":ranked["depth_falling"][:2000],"spread_widening":ranked["spread_widening"][:2000],
+        "symbols":eligible[:2000],"note":"Xếp hạng dùng bar 1 phút hợp lệ trong cửa sổ chung; chỉ lấy bar của phiên khớp liên tục (loại ATO/ATC và giờ nghỉ trưa). Mức đổi hạng so với phiên giao dịch liền trước theo lịch; nếu phiên đó thiếu bar thì không lùi sang phiên cũ hơn."}
+    if source in {"live","ssi"}:
+        with _ranking_cache_lock:
+            _ranking_cache[ranking_key]=(time.monotonic(),response)
+            if len(_ranking_cache)>64:
+                oldest=min(_ranking_cache,key=lambda key:_ranking_cache[key][0])
+                _ranking_cache.pop(oldest,None)
+    return _ranking_response_for_limit(response,limit,symbol)
+
+
+@app.get("/api/rankings")
+def rankings(limit: int = Query(default=500, ge=1, le=2000), window_minutes: int = Query(default=60,ge=15,le=390),start_at: str | None = None,
+             end_at: str | None = None, phase: str | None = Query(default=None, pattern="^(OPEN|MID|CLOSE)$"),
+             board: str | None = Query(default=None, pattern="^(HOSE|HNX|UPCOM)$"),
+             symbol: str | None = Query(default=None, min_length=1, max_length=10)):
+    source=_source()
+    window_start,window_end=_market_window(window_minutes,source)
+    cache_key=(source,window_minutes,start_at or window_start,end_at or window_end,phase,board)
+    with _ranking_cache_lock:
+        compute_lock=_ranking_compute_locks.get(cache_key)
+        if compute_lock is None:
+            if len(_ranking_compute_locks)>=128:
+                for old_key,old_lock in list(_ranking_compute_locks.items()):
+                    if not old_lock.locked():
+                        _ranking_compute_locks.pop(old_key,None)
+                    if len(_ranking_compute_locks)<96:
+                        break
+            compute_lock=_ranking_compute_locks.setdefault(cache_key,threading.Lock())
+    if not compute_lock.acquire(timeout=30):
+        raise HTTPException(status_code=503,detail="Xếp hạng đang được tính; vui lòng thử lại sau ít giây.")
+    try:
+        return _rankings_impl(limit,window_minutes,start_at,end_at,phase,board,symbol)
+    finally:
+        compute_lock.release()
 
 
 @app.get("/api/bars")
@@ -1364,21 +1524,45 @@ def market_depth(window_minutes: int = Query(default=60, ge=5, le=390),
 def liquidity_map(window_minutes:int=Query(default=120,ge=15,le=390),
                   start_at: str | None = None, end_at: str | None = None,
                   from_date: str | None = None, to_date: str | None = None,
+                  session_date: str | None = None,
                   source: str | None = None):
     selected_source = source or _source()
     points=[]
     if selected_source in {"live","ssi"}:
         window_start,window_end=_market_window(window_minutes,selected_source)
         historical_range=bool(from_date or to_date)
+        explicit_bounds=bool(start_at or end_at)
         start_at=start_at or (f"{from_date}T00:00:00+07:00" if from_date else window_start)
         end_at=end_at or (f"{(datetime.fromisoformat(to_date)+timedelta(days=1)).date().isoformat()}T00:00:00+07:00" if to_date else window_end)
+        if session_date and not historical_range and not explicit_bounds:
+            try:
+                session_day=datetime.fromisoformat(str(session_date)[:10]).date()
+            except ValueError as exc:
+                raise HTTPException(status_code=422,detail="session_date phải có định dạng YYYY-MM-DD.") from exc
+            latest=database.latest_bar_minute_for_session(selected_source,session_day.isoformat())
+            session_start=datetime.fromisoformat(f"{session_day.isoformat()}T09:00:00+07:00")
+            if latest:
+                session_end=datetime.fromisoformat(latest)+timedelta(minutes=1)
+                bounded_start=max(session_start,session_end-timedelta(minutes=window_minutes))
+                start_at=bounded_start.isoformat(timespec="minutes")
+                end_at=session_end.isoformat(timespec="minutes")
+            else:
+                start_at=session_start.isoformat(timespec="minutes")
+                end_at=(session_start+timedelta(minutes=window_minutes)).isoformat(timespec="minutes")
         if historical_range and to_date:
             meta=_market_meta(selected_source)
             if (str(to_date)[:10]==str(meta.get("session_date") or "")[:10]
                     and meta.get("state") in {"IN_SESSION","LUNCH_BREAK"} and meta.get("effective_now")):
                 completed_cutoff=datetime.fromisoformat(meta["effective_now"]).replace(second=0,microsecond=0).isoformat(timespec="minutes")
                 end_at=min(end_at,completed_cutoff)
-        grouped=database.fetch_bars_window_by_symbol(selected_source,start_at,end_at,None if historical_range else window_minutes)
+        cache_key=(selected_source,int(window_minutes),start_at,end_at,from_date,to_date)
+        now=time.monotonic()
+        with _liquidity_map_cache_lock:
+            cached=_liquidity_map_cache.get(cache_key)
+            if cached and now-cached[0]<60:
+                return cached[1]
+        grouped=database.fetch_liquidity_map_bars(selected_source,start_at,end_at,
+            None if historical_range else window_minutes)
         minimum=config.RANKING_MIN_BARS
         for ticker,rows in grouped.items():
             spreads=_numeric([r["spread_bps"] for r in rows]); depths=_numeric([r["total_depth_value"] for r in rows])
@@ -1416,10 +1600,17 @@ def liquidity_map(window_minutes:int=Query(default=120,ge=15,le=390),
     candidate_symbols=len(grouped)
     eligible_symbols=len(points)
     points=sorted(points,key=lambda p:(p["snapshot_count"],p["sample_count"]),reverse=True)[:250]
-    return {"source":selected_source,"points":points,"spread_median":spread_mid,"depth_median":depth_mid,"window_minutes":window_minutes,
+    response={"source":selected_source,"points":points,"spread_median":spread_mid,"depth_median":depth_mid,"window_minutes":window_minutes,
         "minimum_samples":minimum,"minimum_snapshots":config.RANKING_MIN_SNAPSHOTS if selected_source in {"live","ssi"} else minimum,
         "candidate_symbols":candidate_symbols,"eligible_symbols":eligible_symbols,"shown_symbols":len(points),"depth_axis":"log",
         "note":"Bản đồ mô tả tương đối trong watchlist, không đại diện toàn thị trường."}
+    if selected_source in {"live","ssi"}:
+        with _liquidity_map_cache_lock:
+            _liquidity_map_cache[cache_key]=(time.monotonic(),response)
+            if len(_liquidity_map_cache)>16:
+                oldest=min(_liquidity_map_cache,key=lambda key:_liquidity_map_cache[key][0])
+                _liquidity_map_cache.pop(oldest,None)
+    return response
 
 
 @app.post("/api/bookwalk/{symbol}")
@@ -1453,8 +1644,12 @@ def bookwalk(symbol: str, side: str = Query(..., pattern="^(buy|sell)$"),
 def alerts(limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0), symbol: str | None = Query(default=None, max_length=20)):
     selected_source = _source()
     selected_symbol = symbol.strip().upper() if symbol and symbol.strip() else None
-    items = database.fetch_alerts(selected_source, limit, offset, selected_symbol)
-    total_count = database.count_alerts(selected_source, selected_symbol)
+    # Fetch one extra row to support pagination without counting the full alert
+    # history on every page visit. The baseline-qualified-symbol aggregate is
+    # shown in data-quality reporting, not used by this page.
+    page = database.fetch_alerts(selected_source, limit + 1, offset, selected_symbol)
+    has_more = len(page) > limit
+    items = page[:limit]
     return {
         "source": selected_source,
         "baseline_min_observations": config.BASELINE_MIN_BARS,
@@ -1462,13 +1657,11 @@ def alerts(limit: int = Query(default=100, ge=1, le=500), offset: int = Query(de
         "baseline_sessions": config.BASELINE_SESSIONS,
         "min_baseline_sessions": config.MIN_BASELINE_SESSIONS,
         "peer_min_size": config.PEER_MIN_SIZE,
-        "baseline_qualified_symbols": database.count_baseline_qualified_symbols(selected_source) if selected_source in {"live", "ssi"} else 0,
         "alerts": items,
-        "alert_count": total_count,
         "offset": offset,
         "limit": limit,
         "symbol": selected_symbol,
-        "has_more": offset + len(items) < total_count,
+        "has_more": has_more,
         "active_count": sum(1 for item in items if item.get("status") == "active"),
         "resolved_count": sum(1 for item in items if item.get("status") == "resolved"),
     }
@@ -1577,14 +1770,14 @@ def methodology():
         "interpretations": [
             {"metric": "Chênh lệch theo báo giá (quoted spread)", "meaning": "Chi phí tức thời quan sát được giữa giá mua tốt nhất và giá bán tốt nhất. Chênh lệch giá (spread) thấp thường thuận lợi hơn cho giao dịch nhỏ tại thời điểm ảnh chụp dữ liệu (snapshot).", "caveat": "Không tính phí, trượt giá, kích thước lệnh hay khả năng khớp; cần so sánh theo thời gian và giữa các mã cùng bối cảnh."},
             {"metric": "Độ sâu ba mức giá đầu (top-3 depth)", "meaning": "Giá trị chào mua/chào bán đang hiển thị trong ba mức giá tốt nhất. Độ sâu (depth) lớn biểu thị nhiều lượng niêm yết hơn gần giá hiện tại.", "caveat": "Lệnh có thể bị hủy; đây không phải thanh khoản thực hiện được hay toàn bộ sổ lệnh."},
-            {"metric": "Mất cân bằng khối lượng chờ (queue imbalance)", "meaning": "Chuẩn hóa chênh lệch khối lượng hiển thị hai phía về khoảng [-1, 1]. Số dương nghĩa là khối lượng bên mua (bid) lớn hơn bên bán (ask) trong các mức hợp lệ.", "caveat": "Mô tả trạng thái sổ lệnh, không phải mất cân bằng dòng lệnh (order-flow imbalance, OFI), không chứng minh chiều giá tiếp theo."},
-            {"metric": "Phân loại thanh khoản theo phân vị lịch sử", "meaning": "Thuận lợi khi spread ≤ P25 và depth ≥ P75; căng thẳng khi spread ≥ P90 hoặc depth ≤ P10; vùng giữa là cần lưu ý. So sánh với lịch sử cùng mã/cùng pha.", "caveat": "Đây là quy ước sàng lọc nội bộ, không phải chuẩn của cơ quan quản lý hay lý thuyết tài chính. Chỉ phân loại khi mỗi chỉ tiêu có ít nhất 120 bar hợp lệ, trải trên 120 phiên lịch sử riêng biệt."}
+            {"metric": "Mất cân bằng khối lượng chờ (queue imbalance)", "meaning": "Chuẩn hóa chênh lệch khối lượng hiển thị hai phía về khoảng [-1, 1]. Cảnh báo chỉ phát khi trị tuyệt đối vượt P90 của baseline cùng mã/sàn/pha và duy trì ba bar hợp lệ liên tiếp.", "caveat": "Mô tả trạng thái sổ lệnh, không phải mất cân bằng dòng lệnh (order-flow imbalance, OFI), không chứng minh chiều giá tiếp theo; chỉ đánh giá khi baseline đủ 120 phiên."},
+            {"metric": "Phân loại thanh khoản theo phân vị lịch sử", "meaning": "Thuận lợi khi spread ≤ P25 và depth ≥ P75 (hai tứ phân vị thuận lợi); căng thẳng khi spread ≥ P90 hoặc depth ≤ P10 (hai đuôi 10%). So sánh với lịch sử cùng mã/cùng pha.", "caveat": "Các phân vị là quy ước sàng lọc nội bộ có thể tái lập, không phải chuẩn của cơ quan quản lý hay ngưỡng tối ưu đã được kiểm định sinh lợi. Chỉ phân loại khi baseline có ít nhất 120 bar hợp lệ trên 120 phiên lịch sử riêng biệt."}
         ],
         "theoretical_framework": [
             {"title": "Chênh lệch giá (spread) như chi phí giao dịch tức thời", "body": "Chênh lệch giá mua – bán (bid–ask spread) biểu thị khoảng cách giữa giá mua tốt nhất và giá bán tốt nhất đang được niêm yết. Theo vi cấu trúc thị trường, mức chênh lệch này bù đắp một phần chi phí xử lý lệnh, nắm giữ tồn kho và rủi ro giao dịch với đối tác có thông tin tốt hơn. SLI tính chênh lệch theo báo giá (quoted spread) bằng điểm cơ bản (bps) so với giá giữa (mid-price) để giảm lệ thuộc vào thang giá tuyệt đối. Đây là chỉ báo từ báo giá, không phải chênh lệch thực tế (effective spread) tính từ giao dịch đã khớp."},
             {"title": "Độ sâu sổ lệnh (depth) và khả năng hấp thụ lệnh", "body": "Độ sâu ba mức giá đầu (top-3 depth) cộng lượng niêm yết ở ba mức giá tốt nhất cho mỗi phía; giá trị độ sâu (depth value) nhân giá từng mức với khối lượng tương ứng. Nhiều lượng hiển thị gần giá có thể cho thấy vùng đệm niêm yết dày hơn, nhưng không chứng minh thị trường hấp thụ được một lệnh cụ thể: lệnh có thể bị rút, thứ tự ưu tiên và tốc độ cập nhật có ý nghĩa, còn SLI không mô phỏng khớp lệnh."},
             {"title": "Mất cân bằng khối lượng chờ (queue imbalance) là ảnh chụp sổ lệnh", "body": "Chỉ số mất cân bằng khối lượng chờ (queue imbalance) chuẩn hóa chênh lệch tổng khối lượng bên mua (bid) và bên bán (ask). Chỉ số gần +1 cho biết lượng mua hiển thị trội; gần −1 cho biết lượng bán trội; gần 0 cho biết tương đối cân bằng. Nghiên cứu mất cân bằng dòng lệnh (order-flow imbalance, OFI) thường xét biến động sổ lệnh qua sự kiện thêm, hủy và khớp lệnh. Vì SLI hiện tính từ ảnh chụp dữ liệu (snapshot), không được gọi chỉ số này là OFI hoặc dùng như dự báo giá."},
-            {"title": "Mốc tham chiếu riêng từng mã và ngưỡng phân loại dùng chung", "body": "Thuận lợi: spread ≤ P25 và depth ≥ P75. Căng thẳng: spread ≥ P90 hoặc depth ≤ P10. Đây là quy ước sàng lọc nội bộ, không phải chuẩn bắt buộc. Baseline lấy tối đa 120 phiên trước, cùng mã và cùng pha trong ngày; chỉ phân loại khi mỗi chỉ tiêu có ít nhất 120 bar hợp lệ, trải trên 120 phiên lịch sử riêng biệt. Đọc cùng số mẫu và trạng thái nguồn."},
+            {"title": "Cơ sở và giới hạn của các ngưỡng", "body": "P25/P75 chọn hai tứ phân vị để mô tả vùng tương đối thuận lợi; P90/P10 chọn hai đuôi 10% để gắn cờ căng thẳng. Mất cân bằng chờ dùng P90 của trị tuyệt đối trong cùng baseline. Đột biến thanh khoản dùng P95 của 20 phiên OHLC đã hoàn tất trước đó; phiên đang xét không tham gia vào ngưỡng. Ba bar liên tiếp là bộ lọc duy trì để bỏ dao động đơn lẻ; cooldown 15 phút chỉ hạn chế lặp thông báo, không phải tham số dự báo. Các lựa chọn này là quy ước sàng lọc, chưa chứng minh khả năng dự báo hoặc sinh lợi; thiếu mẫu thì không gắn nhãn."},
             {"title": "Tính nhất quán và dữ liệu thiếu", "body": "Mỗi ảnh chụp dữ liệu (snapshot) được lưu cùng gói dữ liệu gốc (payload), thời điểm nhận cục bộ, mã nguồn và trạng thái kiểm tra; các chỉ tiêu có thể được tính lại từ trường mua/bán (bid/ask) hợp lệ. Trường thiếu được để null (không có giá trị), không tự thay bằng 0. Nếu gói dữ liệu (payload) không có mốc thời gian máy chủ (server timestamp), thời điểm nhận không thể thay thế chính xác thời điểm tạo dữ liệu."}
         ],
         "references": [
@@ -1610,13 +1803,16 @@ def methodology():
             "minimum_snapshots_per_bar": config.MIN_BAR_SNAPSHOTS,
             "alert_consecutive_bars": config.ALERT_CONSECUTIVE_BARS,
             "alert_cooldown_minutes": config.ALERT_COOLDOWN_MIN,
+            "alert_imbalance_percentile": config.ALERT_IMBALANCE_PERCENTILE,
+            "market_turnover_spike_percentile": config.MARKET_TURNOVER_SPIKE_PERCENTILE,
+            "market_turnover_spike_baseline_sessions": config.MARKET_TURNOVER_SPIKE_BASELINE_SESSIONS,
             "favorable_spread_percentile": config.FAVORABLE_SPREAD_PERCENTILE,
             "stress_spread_percentile": config.STRESS_SPREAD_PERCENTILE,
             "favorable_depth_percentile": config.FAVORABLE_DEPTH_PERCENTILE,
             "stress_depth_percentile": config.STRESS_DEPTH_PERCENTILE,
             "spread_percentile": config.SPREAD_PERCENTILE,
             "depth_percentile": config.DEPTH_PERCENTILE,
-            "imbalance_threshold": config.IMBALANCE_THRESHOLD,
+            "threshold_validation": "Công thức và tính nhân quả được kiểm thử tự động; hiệu quả dự báo/sinh lợi chưa được kiểm định ngoài mẫu.",
         },
     }
 
@@ -1624,6 +1820,9 @@ def methodology():
 @app.post("/api/collector/start")
 def start_collector():
     global _worker_process
+    window_open, window_message = _collector_window()
+    if not window_open:
+        return {"ok": False, "message": window_message, "worker_status": "outside_window"}
     try:
         current = database.latest_collector_run(timeout=1)
     except Exception:
