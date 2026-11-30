@@ -236,15 +236,27 @@ def main() -> int:
             print("Một OHLC worker khác đã chạy; bỏ qua lượt trùng.", flush=True)
             return 0
         if result == 3:
+            try:
+                database.refresh_about_stats("ssi")
+            except Exception as exc:
+                print(f"Không cập nhật được bản tổng hợp about_stats: {exc}", flush=True)
             return result
         if result == 0:
             # Complete session coverage; no reason to make more REST requests.
             try:
                 coverage = database.historical_session_coverage(target_date, "ssi")
                 if coverage["present"] >= coverage["expected"]:
+                    try:
+                        database.refresh_about_stats("ssi")
+                    except Exception as exc:
+                        print(f"Không cập nhật được bản tổng hợp about_stats: {exc}", flush=True)
                     return 0
             except Exception:
                 pass
+    try:
+        database.refresh_about_stats("ssi")
+    except Exception as exc:
+        print(f"Không cập nhật được bản tổng hợp about_stats: {exc}", flush=True)
     return result
 
 

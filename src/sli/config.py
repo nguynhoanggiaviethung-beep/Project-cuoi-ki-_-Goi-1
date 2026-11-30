@@ -20,6 +20,11 @@ SYMBOL_MARKETS = {
 # Vietnam is UTC+07:00 year-round; fixed offset avoids a platform tzdata dependency.
 TIMEZONE = timezone(timedelta(hours=7), name="Asia/Ho_Chi_Minh")
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "120"))
+STATUS_LIVE_SECONDS = max(1, int(os.getenv("STATUS_LIVE_SECONDS", str(STALE_AFTER_SECONDS))))
+STATUS_WRITE_LAG_MS = max(1, int(os.getenv("STATUS_WRITE_LAG_MS", "1000")))
+DEPTH_COVERAGE_THRESHOLD = max(0.0, min(1.0, float(os.getenv("DEPTH_COVERAGE_THRESHOLD", "0.8"))))
+COLLECTOR_START_AT = time(8, 55)
+COLLECTOR_STOP_AT = time(15, 5)
 # Fixed, shared liquidity classification thresholds. These are project screening
 # conventions based on each symbol's own historical distribution, not exchange rules.
 FAVORABLE_SPREAD_PERCENTILE = 25.0

@@ -66,8 +66,8 @@
 
     <rect x="892" y="474" width="310" height="112" rx="16" fill="#f2f8f4"/>
     <text x="914" y="505" class="name">docs/images/</text>
-    <text x="914" y="532" class="body">Sơ đồ kiến trúc và cấu trúc</text>
-    <text x="914" y="554" class="body">được nhúng trong README.</text>
+    <text x="914" y="532" class="body">Sơ đồ kiến trúc, luồng dữ liệu</text>
+    <text x="914" y="554" class="body">và cấu trúc trong README.</text>
   </g>
   <text x="578" y="620" class="body">README.md là điểm bắt đầu để cài môi trường, cấu hình SSI và chạy web.</text>
 </svg>

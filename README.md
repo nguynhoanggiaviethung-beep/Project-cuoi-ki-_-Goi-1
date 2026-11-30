@@ -39,7 +39,21 @@ Sơ đồ phía trên mô tả luồng đang triển khai của SLI. Không bỏ
 | Giao diện sản phẩm | FastAPI cung cấp API; Streamlit nhúng giao diện dashboard để xem biểu đồ, xếp hạng, danh mục, cảnh báo và trạng thái chất lượng dữ liệu. Giao diện phân biệt dữ liệu realtime với dữ liệu lịch sử đã lưu. | `src/sli/api.py`, `streamlit_app.py`, `frontend/` |
 | Người dùng / giá trị | Nhà đầu tư quan sát độ sâu và spread, so sánh điều kiện thanh khoản theo mã/thời gian, xem cảnh báo và ước tính chi phí trên lượng sổ đang hiển thị để tự đánh giá. Hệ thống không đặt lệnh hoặc khuyến nghị mua/bán. | Các trang Tổng quan, Danh mục của tôi, Chi tiết cổ phiếu, Xếp hạng và Cảnh báo |
 
-Ví dụ: quote bid/ask SSI → kiểm tra hợp lệ và lưu snapshot → tính spread/độ sâu → đối chiếu baseline hoặc mô phỏng đi bộ sổ → dashboard hiển thị kết quả kèm nguồn, thời điểm và cờ thiếu dữ liệu → người dùng tự đánh giá. Với OHLC, luồng riêng là SSI REST → worker sau phiên → lưu `historical_prices` → phân tích bối cảnh lịch sử → giao diện. SSI REST không khôi phục từng giao dịch khớp lịch sử; SLI không nội suy phần thiếu thành dữ liệu quan sát thật.
+### Luồng xử lý khi hệ thống chạy
+
+![Sơ đồ chi tiết luồng realtime, OHLC, lưu trữ, phân tích và phục hồi](docs/images/system-data-lifecycle.svg)
+
+Sơ đồ này mô tả hai nguồn dữ liệu riêng và nơi chúng gặp nhau trong kho đã lưu:
+
+1. **Realtime:** SSI FastConnect gửi quote/sổ lệnh và TradeMessage qua WebSocket. `ssi_collector.py` chuẩn hóa bản tin, kiểm tra trường dữ liệu, ghi message vào spool SQLite bền trước rồi chuyển batch sang database chính và kho theo ngày. Quote hợp lệ đồng thời tạo công việc bar phút cho `bar_worker.py`.
+2. **Lưu bền và thử lại:** quote, trade và bar được theo dõi thành các hàng đợi riêng. Khi database chính bận hoặc một batch lỗi, dữ liệu chưa được xác nhận khỏi spool; worker thử lại. Vì thế `connected` chỉ cho biết socket đã nối, còn trạng thái lưu phải được kiểm tra qua mốc ghi và số lượng backlog.
+3. **Phục hồi ngoài phiên:** `scripts/ssi_worker.py` chạy chế độ writer-only, không mở kết nối SSI. Nó phát lại quote/trade trước, rồi mới phát lại bar. Backend kiểm tra spool lúc khởi động ngoài giờ và yêu cầu worker độc lập chạy nếu phát hiện backlog; khóa worker tránh mở hai writer cùng lúc. Chỉ khi cả ba hàng đợi về 0 mới xác nhận drain hoàn tất.
+4. **OHLC lịch sử:** SSI Market Data REST được gọi bởi `daily_ohlc_worker.py` hoặc `ohlc_catchup_worker.py`, không phải trong request tải dashboard. Worker ghi theo mã/ngày vào `historical_prices`, có giới hạn tốc độ, retry và lưu tiến độ. OHLC không khôi phục lịch sử sổ lệnh hoặc từng giao dịch WebSocket.
+5. **Phân tích và hiển thị:** các dịch vụ đọc dữ liệu đã lưu để tính spread, độ sâu, mất cân bằng, baseline, xếp hạng, cảnh báo và mô phỏng đi bộ sổ lệnh. FastAPI cung cấp kết quả/trạng thái cho giao diện Streamlit. Kết quả đi kèm đơn vị, thời điểm, nguồn và trạng thái thiếu/cũ khi dữ liệu chưa đủ.
+
+Ví dụ cụ thể: quote bid/ask SSI → kiểm tra hợp lệ → spool bền → database → tính spread và độ sâu → đối chiếu baseline hoặc mô phỏng đi bộ sổ → dashboard hiển thị kết quả cùng nguồn, thời điểm và giới hạn → người dùng tự đánh giá. SLI không nội suy phần thiếu thành dữ liệu quan sát thật, không gửi lệnh và không đưa khuyến nghị mua/bán.
+
+Các điểm kiểm chứng vận hành nằm ở `/api/status` (trạng thái kết nối, nhận/ghi và queue), `/api/quality` (chất lượng/độ phủ), `/api/collector/runs` (lịch sử lượt chạy) và `logs/ssi_worker.log` (log collector/phục hồi). README hướng dẫn chạy chi tiết ở phần sau.
 
 ## Cấu trúc dự án
 
@@ -54,23 +68,33 @@ Ví dụ: quote bid/ask SSI → kiểm tra hợp lệ và lưu snapshot → tín
 ├── scripts/                 # Worker SSI, tác vụ Windows, launcher Streamlit và công cụ dữ liệu
 ├── tests/                   # Kiểm thử các logic backend
 ├── database/                # SQLite cục bộ (không đưa dữ liệu runtime lên GitHub)
-├── docs/images/             # Hình minh họa kiến trúc và repository
+├── docs/images/             # Hình kiến trúc, vòng đời dữ liệu và cấu trúc repository
 ├── .env.example             # Mẫu cấu hình; không chứa khóa thật
 ├── requirements.txt         # Dải phiên bản thư viện tương thích
 └── requirements.lock       # Phiên bản thư viện đã khóa để cài lại ổn định
 ```
 
-## Chạy trên Windows
+## Hướng dẫn chạy chi tiết trên Windows
 
-### 1. Yêu cầu
+SLI chạy bằng ba thành phần riêng: FastAPI (API nội bộ, cổng 8000), Streamlit (giao diện, cổng 8501) và SSI collector (worker thu thập). Dùng launcher bên dưới để tránh tạo nhiều bản backend/giao diện.
 
-- Python 3.10 trở lên
-- PowerShell
-- Khóa `SSI_API_KEY` và `SSI_API_SECRET` để nhận dữ liệu SSI thật. Có thể mở web khi chưa có khóa, nhưng collector SSI sẽ không kết nối.
+### 1. Kiểm tra yêu cầu
 
-### 2. Tạo môi trường và cài thư viện
+- Windows 10/11 và PowerShell.
+- Python 3.10 trở lên, có Python Launcher `py`.
+- Khóa SSI FastConnect hợp lệ (`SSI_API_KEY`, `SSI_API_SECRET`) nếu cần thu thập dữ liệu thật. Dashboard và dữ liệu đã lưu vẫn có thể mở khi chưa cấu hình khóa.
+- Nếu database đã có sẵn, giữ nguyên thư mục `database`; không xóa hoặc đổi tên các file SQLite khi cập nhật mã nguồn.
 
-Mở PowerShell tại thư mục gốc repository (thư mục có `app.py`).
+Mở PowerShell tại thư mục repository (thư mục có `app.py`) và xác nhận Python:
+
+```powershell
+Set-Location "C:\Project-cuoi-ki-_-Goi-1"
+py -3 --version
+```
+
+### 2. Tạo môi trường Python
+
+Chỉ cần tạo môi trường lần đầu. Nếu `.venv` đã tồn tại và chạy được, bỏ lệnh tạo môi trường.
 
 ```powershell
 py -3 -m venv .venv
@@ -78,63 +102,84 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-streamlit.txt
 ```
 
-Nếu `.venv` đã tồn tại và hoạt động, bỏ qua lệnh tạo môi trường. Có thể dùng `requirements.txt` nếu muốn cài các phiên bản tương thích thay vì các phiên bản đã khóa.
+`requirements-streamlit.txt` cài bộ phụ thuộc đã khóa trong `requirements.lock`. Khi cập nhật repository và muốn đồng bộ lại thư viện, chạy lệnh cài đặt cuối thêm lần nữa.
 
-### 3. Cấu hình SSI
+### 3. Tạo cấu hình cục bộ
 
-Tạo file cấu hình cục bộ:
+Tạo `.env` nếu chưa có rồi mở để điền cấu hình:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-Điền khóa vào `SSI_API_KEY` và `SSI_API_SECRET`. Giữ `DB_PATH=database/sli.sqlite3` nếu muốn dùng database mặc định. **Không commit `.env`, khóa SSI hoặc các file SQLite lên GitHub.** Các file này đã được đưa vào `.gitignore`.
+Điền `SSI_API_KEY` và `SSI_API_SECRET` cục bộ. Giữ `DB_PATH=database/sli.sqlite3` để dùng vị trí mặc định. Không gửi khóa trong chat, không chụp/quay màn hình `.env` và không commit `.env` hoặc database. `.gitignore` loại trừ dữ liệu runtime và tệp bí mật.
 
-### 4. Khởi chạy hệ thống (giao diện Streamlit)
+### 4. Khởi chạy giao diện
 
-Mở PowerShell tại thư mục dự án:
+Trong PowerShell tại thư mục repository:
 
 ```powershell
-cd C:\Project-cuoi-ki-_-Goi-1
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 .\scripts\run_streamlit.ps1
 ```
 
-Launcher kiểm tra sức khỏe FastAPI ở cổng 8000. Nếu backend chưa chạy, launcher khởi động FastAPI ở chế độ nền; backend không tự khởi động hay dừng collector. Sau đó launcher mở giao diện Streamlit tại <http://127.0.0.1:8501/>. Nếu API hoặc Streamlit đã chạy khỏe mạnh, launcher dùng lại tiến trình đó, không tạo bản trùng.
+Launcher kiểm tra `/api/status` ở cổng 8000. Nếu API chưa chạy, nó khởi chạy FastAPI nền; khi FastAPI khởi động ngoài giờ, nó kiểm tra spool và yêu cầu worker phục hồi chạy nếu phát hiện dữ liệu chờ ghi. Sau đó launcher chạy/mở Streamlit tại <http://127.0.0.1:8501/>. Nếu dịch vụ đã khỏe mạnh, launcher dùng lại dịch vụ đó. Nếu cổng bị chiếm nhưng dịch vụ không phản hồi, launcher dừng với thông báo để tránh tạo tiến trình trùng hoặc dừng nhầm tiến trình đang ghi dữ liệu.
 
-Để thu thập SSI độc lập với web, mở **một PowerShell riêng** và chạy:
+Chỉ dùng URL **<http://127.0.0.1:8501/>** để mở dashboard. Cổng 8000 dành cho API và các trang trạng thái; không chạy `app.py` riêng, `streamlit run` riêng hay mở thêm bản giao diện thứ hai.
+
+### 5. Bắt đầu thu thập dữ liệu SSI
+
+Mở một cửa sổ PowerShell riêng, vẫn tại thư mục repository:
 
 ```powershell
-cd C:\Project-cuoi-ki-_-Goi-1
 .\.venv\Scripts\python.exe run_collector.py
 ```
 
-Giữ tiến trình này chạy trong phiên giao dịch; đóng tab hoặc restart FastAPI không dừng worker. Nút **Kết nối dữ liệu** trong giao diện vẫn có thể khởi chạy worker theo yêu cầu rõ ràng. Worker dùng khóa chống chạy trùng.
+Trong cửa sổ collector, giữ tiến trình chạy trong khung thu thập 08:55–15:05 giờ Việt Nam. Worker kết nối SSI FastConnect, ghi message vào spool bền trước rồi mới chuyển sang database. Đóng tab web không dừng collector. Nút **Kết nối dữ liệu** trên dashboard cũng có thể yêu cầu khởi chạy worker; khóa tiến trình ngăn chạy writer trùng.
 
-**Chỉ dùng một giao diện và một lệnh chạy:** mở <http://127.0.0.1:8501/> bằng Streamlit, khởi chạy qua `scripts\run_streamlit.ps1`. Không chạy `app.py` riêng. Cổng 8000 là API nội bộ và dashboard được Streamlit nhúng để giữ nguyên giao diện; mở trực tiếp `http://127.0.0.1:8000/` sẽ chuyển về Streamlit. API vẫn có thể được kiểm tra tại:
+Để bắt đầu collector tự động mỗi ngày làm việc, xem mục **Tự khởi chạy collector khi đăng nhập Windows** bên dưới. Việc đăng ký tác vụ là tùy chọn; cần máy bật và tài khoản Windows đã đăng nhập.
 
-- <http://127.0.0.1:8000/api/status>
-- <http://127.0.0.1:8000/api/market-clock>
-- <http://127.0.0.1:8000/api/quality>
-- <http://127.0.0.1:8000/api/collector/runs>
+### 6. Phục hồi dữ liệu đang chờ ghi ngoài phiên
 
-Nút **Làm mới dữ liệu** xóa cache giao diện và tải lại từ API. Trạng thái backend:
+Ngoài khung 08:55–15:05, `run_collector.py` không mở kết nối SSI streaming mới. Nếu spool có dữ liệu chưa ghi, worker chỉ chạy chế độ phục hồi: ghi quote/giao dịch trước rồi xử lý bar; từng mục chỉ bị xác nhận khỏi spool sau khi database ghi thành công. Khi khởi động FastAPI ngoài giờ, ứng dụng kiểm tra backlog và cả báo cáo OHLC lần trước bị chặn/lỗi để yêu cầu worker bảo trì riêng chạy nền. Worker dùng khóa chống chạy đồng thời. Nếu SQLite vẫn bận hoặc một lô lỗi, dữ liệu còn trong spool để thử lại; trạng thái phải là chưa hoàn tất cho đến khi các hàng đợi về 0.
 
-- <http://127.0.0.1:8000/api/status>
-- <http://127.0.0.1:8000/api/market-clock>
-- <http://127.0.0.1:8000/api/quality>
-- <http://127.0.0.1:8000/api/collector/runs>
+Sau khi xác nhận spool quote/trade/bar đã rỗng, worker tự chạy OHLC catch-up cho tối đa 5 phiên đã hoàn tất gần nhất. Quy trình này cũng được phép chạy cuối tuần/ngày nghỉ để bù phiên giao dịch gần nhất trước đó; REST vẫn gọi tuần tự theo giới hạn tốc độ cấu hình.
 
-Dừng giao diện bằng `Ctrl+C` trong cửa sổ Streamlit. Backend được launcher quản lý ở chế độ nền; collector là tiến trình riêng. Dừng giao diện hoặc backend không dừng collector.
+Để yêu cầu phục hồi thủ công ngoài phiên, dùng cùng lệnh `run_collector.py` ở bước 5. Lệnh sẽ kiểm tra giờ hiện tại: trong phiên giao dịch thì chạy collector, ngoài phiên thì chỉ phát lại spool rồi thoát. Không dùng nút **Kết nối dữ liệu** để thay thế quy trình theo dõi backlog; xác nhận `quote=0`, `trade=0`, `bar=0` và lượt phục hồi đã kết thúc trước khi kết luận đã xả xong.
 
-Nếu `/api/status` báo worker chưa chạy dù `.env` có đủ khóa, kiểm tra `logs\ssi_worker.log` (collector) và `logs\fastapi-streamlit.err.log` / `logs\fastapi-streamlit.out.log` (API) trước. Log Python có thời gian, mức độ và tên thành phần; lỗi API 5xx ghi method/path, không ghi query string. Chỉ khởi động thủ công khi đã xác nhận không có collector đang chạy:
+Xem tiến độ ở trang **Dữ liệu & phương pháp** hoặc gọi:
+
+- <http://127.0.0.1:8000/api/status> — trạng thái collector, mốc nhận/ghi gần nhất và độ sâu spool quote, trade, bar.
+- <http://127.0.0.1:8000/api/collector/runs> — các lượt collector/phục hồi gần đây và trạng thái kết thúc.
+- <http://127.0.0.1:8000/api/quality> — chất lượng và độ phủ dữ liệu đã lưu.
+
+Log collector/phục hồi: `logs\ssi_worker.log`. Log backend: `logs\fastapi-streamlit.out.log` và `logs\fastapi-streamlit.err.log`. Không mở thêm worker nếu lượt hiện tại còn trạng thái `running`; xem log và API trước, vì khóa tiến trình sẽ bỏ qua lần chạy trùng.
+
+### 7. Đồng bộ OHLC lịch sử
+
+`scripts/daily_ohlc_worker.py` đồng bộ OHLC sau phiên khi collector đã dừng sạch và spool quote/trade/bar rỗng. `scripts/ohlc_catchup_worker.py` bù tối đa 5 phiên gần nhất theo trạng thái từng mã. Dashboard chỉ đọc OHLC đã ghi, không gọi SSI REST trong lúc tải trang. Tác vụ tự động cài đặt ở bước tùy chọn bên dưới; để chạy thủ công ngoài phiên, trước tiên xác nhận collector dừng và backlog đã về 0, rồi chạy:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\ssi_worker.py
+.\.venv\Scripts\python.exe scripts\ohlc_catchup_worker.py
 ```
 
-Worker có khóa chống chạy trùng. Không chạy lệnh worker chỉ vì trang hoặc tab tải chậm. Nhấn `Ctrl+C` trong terminal chạy Streamlit chỉ dừng giao diện Streamlit; FastAPI và collector worker vẫn tiếp tục. Đóng tab trình duyệt cũng không dừng hai tiến trình này. Mở/restart FastAPI không tự sinh collector mới.
+Không chạy đồng bộ OHLC đồng thời với collector hoặc khi spool còn backlog. Các lời gọi REST được tuần tự hóa và có khoảng nghỉ cấu hình bảo thủ; xác nhận hạn mức SSI hiện hành trước khi tăng tốc.
+
+### 8. Dừng và mở lại ứng dụng
+
+- Đóng tab trình duyệt chỉ đóng trang, không dừng tiến trình.
+- `Ctrl+C` trong cửa sổ Streamlit dừng giao diện Streamlit; FastAPI và collector có thể vẫn chạy.
+- Dừng collector bằng nút dừng trong giao diện hoặc gửi `Ctrl+C` trong cửa sổ chạy `run_collector.py`; chờ worker báo đã dừng và xả queue/spool. Không đóng cưỡng bức cửa sổ khi còn backlog.
+- Chạy lại `scripts\run_streamlit.ps1` để mở lại giao diện. Launcher sẽ tái sử dụng dịch vụ khỏe mạnh và không chủ động khởi động lại collector.
+
+### 9. Xử lý sự cố thường gặp
+
+1. **Trang không mở:** kiểm tra `http://127.0.0.1:8000/api/status` và `http://127.0.0.1:8501/_stcore/health`; đọc log backend ở `logs\fastapi-streamlit.err.log`. Nếu launcher báo cổng đã bị chiếm, không chạy thêm bản `app.py`; xác định dịch vụ nào đang nghe cổng trước.
+2. **Không có dữ liệu realtime:** xác nhận đang trong phiên, `.env` có khóa SSI hợp lệ và xem `/api/status` để phân biệt socket kết nối, đăng ký kênh, message nhận được và message đã ghi. Trạng thái `connected` riêng lẻ không chứng minh quote đã được lưu.
+3. **Có mục chờ ghi:** xem `spool_queue_depths` trong `/api/status` và `logs\ssi_worker.log`. Ngoài phiên, giữ backend hoạt động hoặc chạy `run_collector.py` một lần để kích hoạt phục hồi; không khởi chạy writer thứ hai khi lượt phục hồi đang chạy. Nếu lỗi DB còn tiếp diễn, không xóa spool/database; giữ nguyên dữ liệu để thử lại sau.
+4. **Biểu đồ hoặc xếp hạng thiếu dữ liệu:** kiểm tra ngày OHLC gần nhất và độ phủ tại trang **Dữ liệu & phương pháp** cùng `/api/quality`. OHLC lịch sử không thể tái tạo quote sổ lệnh hay từng giao dịch WebSocket đã bỏ lỡ.
+5. **Giao diện còn trạng thái cũ sau cập nhật mã:** dùng nút làm mới của dashboard hoặc tải lại trình duyệt. Chỉ khởi động lại backend khi cần nạp phiên bản Python mới; không dừng collector đang thu thập.
 
 ### Tự khởi chạy collector khi đăng nhập Windows
 
@@ -150,6 +195,7 @@ Task Scheduler không lưu khóa SSI; worker đọc `.env`. Gỡ tác vụ:
 ```powershell
 Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI Collector" -Confirm:$false
 Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI Daily OHLC" -Confirm:$false
+Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI OHLC Catch-up" -Confirm:$false
 ```
 
 ## Cổng chạy

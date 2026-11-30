@@ -106,7 +106,7 @@ def _build_market_depth_session(window_minutes=60, source="ssi", market_meta=Non
     eligible = {symbol: group for symbol, group in n2_symbols.items()
                 if len(group) >= min_bars and expected_by_market.get(str(metadata[symbol].get("board") or "HOSE").upper())}
     n3 = len(eligible)
-    coverage_threshold = 0.8
+    coverage_threshold = config.DEPTH_COVERAGE_THRESHOLD
     coverage = {symbol: len(group) / max(1, len(expected_by_market[str(metadata[symbol].get("board") or "HOSE").upper()]))
                 for symbol, group in eligible.items()}
     panel = {symbol: group for symbol, group in eligible.items()

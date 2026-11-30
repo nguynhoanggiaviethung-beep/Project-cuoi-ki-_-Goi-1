@@ -15,6 +15,7 @@ import time
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import config, database, ops_status
 from .detail_service import build_detail
@@ -25,10 +26,14 @@ from .bookwalk import estimate as estimate_bookwalk
 from .market_clock import get_clock_now, get_market_state
 from .ranking import attach_rank_movement, calculate_symbol_row, is_rankable_stock, rank_rows
 from .collector import RuntimeState
+from .collector_spool import CollectorSpool
+from .formulas import FORMULAS, LIMITATIONS
 
 _LOG = logging.getLogger(__name__)
 
 STATIC_DIR = config.ROOT_DIR / "frontend"
+CONTENT_DIR = config.ROOT_DIR / "content"
+_about_stats_cache = {"expires_at": 0.0, "value": None}
 runtime = RuntimeState()
 _demo_thread = None
 _demo_stop = threading.Event()
@@ -39,6 +44,8 @@ _market_liquidity_baseline_lock = threading.Lock()
 _ranking_cache = {}
 _ranking_cache_lock = threading.Lock()
 _ranking_compute_locks = {}
+_datahub_backfill_lock = threading.Lock()
+_datahub_backfill_state = {"running": False, "done": 0, "total": 0, "session": None, "error": None}
 
 
 def _ranking_response_for_limit(response, limit, symbol_query=None):
@@ -59,6 +66,7 @@ _status_alert_lock = threading.Lock()
 _health_snapshot = {"worker_run": None, "last_persisted_at": None, "database_busy": True}
 _health_snapshot_lock = threading.Lock()
 _health_snapshot_thread = None
+_spool_recovery_thread = None
 
 
 def _health_snapshot_loop():
@@ -84,7 +92,7 @@ def _health_snapshot_loop():
                 "trade_subscription_status", "trade_subscription_topics", "trade_persistence_status",
                 "last_persisted_at", "trade_messages_received", "trade_messages_saved",
                 "trade_messages_dropped", "trade_messages_filtered", "last_trade_received_at",
-                "last_trade_persisted_at", "queue_depth", "trade_queue_depth",
+                "last_trade_persisted_at", "queue_depth", "trade_queue_depth", "bar_queue_depth",
                 "spool_write_errors", "spool_write_latency_ms_last", "spool_write_latency_ms_p95",
                 "quote_db_write_latency_ms_last", "quote_db_write_latency_ms_p95",
                 "trade_db_write_latency_ms_last", "trade_db_write_latency_ms_p95",
@@ -104,6 +112,64 @@ def _health_snapshot_loop():
                 _health_snapshot["last_persisted_at"] = persisted_at
             _health_snapshot["database_busy"] = busy
         time.sleep(5)
+
+
+def _launch_offline_spool_recovery():
+    """Start offline recovery for durable backlog or a previously blocked OHLC catch-up."""
+    window_open, _ = _collector_window(get_clock_now())
+    if window_open:
+        return
+    depths = CollectorSpool.read_depths()
+    if depths is None:
+        return
+    catchup_report_path = config.DB_PATH.parent / "ops" / "daily-ohlc-sync.json"
+    needs_ohlc_retry = False
+    try:
+        report = json.loads(catchup_report_path.read_text(encoding="utf-8"))
+        needs_ohlc_retry = report.get("status") in {
+            "blocked_not_drained", "incomplete", "probe_error", "auth_error", "error",
+        }
+    except (OSError, ValueError, AttributeError):
+        pass
+    if not any(depths.values()) and not needs_ohlc_retry:
+        return
+    try:
+        current = database.latest_collector_run(timeout=1)
+        if current and current.get("ended_at") is None and _pid_exists(current.get("process_id")):
+            return
+    except Exception:
+        # The worker's process lock is the source of truth if the DB is busy.
+        pass
+    script = config.ROOT_DIR / "scripts" / "ssi_worker.py"
+    try:
+        log_dir = config.ROOT_DIR / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = (log_dir / "ssi_worker.log").open("a", encoding="utf-8")
+    except OSError:
+        _LOG.exception("Không thể mở log để khởi chạy phục hồi spool ngoài phiên.")
+        return
+    options = {"cwd": str(config.ROOT_DIR), "stdin": subprocess.DEVNULL,
+               "stdout": log_file, "stderr": subprocess.STDOUT, "close_fds": True}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
+        options["start_new_session"] = True
+    try:
+        process = subprocess.Popen([sys.executable, "-u", str(script)], **options)
+        _LOG.warning("Đã yêu cầu worker bảo trì dữ liệu ngoài phiên: quote=%s trade=%s bar=%s ohlc_retry=%s PID=%s",
+                     depths["quote"], depths["trade"], depths["bar"], needs_ohlc_retry, process.pid)
+    except OSError:
+        _LOG.exception("Không thể khởi chạy worker phục hồi spool ngoài phiên.")
+    finally:
+        log_file.close()
+
+
+def _schedule_offline_spool_recovery():
+    global _spool_recovery_thread
+    if _spool_recovery_thread is None or not _spool_recovery_thread.is_alive():
+        _spool_recovery_thread = threading.Thread(
+            target=_launch_offline_spool_recovery, name="sli-spool-recovery-launcher", daemon=True)
+        _spool_recovery_thread.start()
 
 @lru_cache(maxsize=2)
 def _security_directory(source):
@@ -198,7 +264,9 @@ app = FastAPI(
     description="Local dashboard for observing displayed stock order-book liquidity.",
     version="0.1.0",
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
+app.mount("/content", StaticFiles(directory=CONTENT_DIR), name="content")
 
 
 @app.middleware("http")
@@ -347,7 +415,9 @@ def startup():
         database.migrate_alert_evaluation_state()
     if not database.fetch_local_watchlists():
         database.create_local_watchlist("Danh mục của tôi")
-    # Collector lifecycle is owned by run_collector.py, never by the web app.
+    # The web app never connects to SSI. Outside market hours it may launch the
+    # standalone script solely to replay a durable backlog under the worker lock.
+    _schedule_offline_spool_recovery()
 
 
 @app.on_event("shutdown")
@@ -416,8 +486,8 @@ def _collector_window(now=None):
     """
     now = now or datetime.now(config.TIMEZONE)
     is_trading_day = now.weekday() < 5 and now.date().isoformat() not in config.MARKET_HOLIDAYS
-    start = datetime.strptime("08:55", "%H:%M").time()
-    end = datetime.strptime("15:05", "%H:%M").time()
+    start = config.COLLECTOR_START_AT
+    end = config.COLLECTOR_STOP_AT
     allowed = is_trading_day and start <= now.time() < end
     if not is_trading_day:
         message = "Hôm nay không phải ngày giao dịch; có thể kết nối lại từ 08:55 ngày giao dịch tiếp theo."
@@ -428,6 +498,115 @@ def _collector_window(now=None):
     else:
         message = "Đang trong khung giờ thu thập SSI."
     return allowed, message
+
+
+def _collection_machine_state(*, run, worker_active, market_meta, status_data, database_busy=False, now=None):
+    """Single operational state for the SSI collector, derived from persisted heartbeat metadata."""
+    now = now or datetime.now(config.TIMEZONE)
+    run = run or {}
+
+    def stamp(value):
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(config.TIMEZONE)
+        except (TypeError, ValueError):
+            return None
+
+    run_status = str(run.get("status") or status_data.get("worker_status") or "").lower()
+    connection_status = str(status_data.get("connection_status") or "").lower()
+    last_error = str(run.get("last_error") or status_data.get("last_error") or "").strip()
+    expected_stream = market_meta.get("state") == "IN_SESSION"
+    received_at = stamp(status_data.get("last_message_at"))
+    persisted_at = stamp(status_data.get("last_persisted_at"))
+    heartbeat_at = stamp(run.get("heartbeat_at"))
+    started_at = stamp(run.get("started_at"))
+    ended_at = stamp(run.get("ended_at"))
+    observed_at = heartbeat_at or received_at or persisted_at or started_at
+    queue_quote = max(0, int(status_data.get("queue_depth") or 0))
+    queue_trade = max(0, int(status_data.get("trade_queue_depth") or 0))
+    queue_bar = max(0, int(status_data.get("bar_queue_depth") or 0))
+    queue_raw_total = queue_quote + queue_trade
+    queue_total = queue_raw_total + queue_bar
+    latency_values = [status_data.get(key) for key in (
+        "spool_write_latency_ms_p95", "quote_db_write_latency_ms_p95", "trade_db_write_latency_ms_p95")]
+    write_latency_p95 = max((float(value) for value in latency_values
+                              if value is not None and str(value).strip()), default=0.0)
+    receive_age = _parse_status_age(status_data.get("last_message_at"), now.astimezone(timezone.utc))
+    persist_age = _parse_status_age(status_data.get("last_persisted_at"), now.astimezone(timezone.utc))
+    recent_message = receive_age is not None and receive_age <= config.STATUS_LIVE_SECONDS
+    delayed = (queue_total > 0
+               or (worker_active and write_latency_p95 >= config.STATUS_WRITE_LAG_MS)
+               or (expected_stream and (persist_age is None or persist_age > config.STATUS_LIVE_SECONDS))
+               or database_busy)
+
+    run_day = started_at.date() if started_at else None
+    scheduled_stop = (datetime.combine(run_day, config.COLLECTOR_STOP_AT, tzinfo=config.TIMEZONE)
+                      if run_day else None)
+    stop_evidence = ended_at if run_status == "stopped" and ended_at else observed_at
+    abandoned_by_startup = run_status == "abandoned" and last_error.startswith("Worker trước đã dừng")
+    fatal_error = (run_status in {"failed", "drain_incomplete"}
+                   or connection_status == "error"
+                   or (bool(last_error) and not abandoned_by_startup and not worker_active))
+    unclean_run = run_status in {"running", "abandoned", "drain_incomplete", "stopped"}
+    stopped_early = (not worker_active and unclean_run and stop_evidence is not None
+                     and now.date() == run_day
+                     and scheduled_stop is not None and stop_evidence.date() == run_day
+                     and stop_evidence < scheduled_stop)
+
+    if fatal_error:
+        state = "ERROR"
+    elif stopped_early:
+        state = "STOPPED_EARLY"
+    elif not expected_stream:
+        state = "DELAYED" if delayed else "IDLE_SCHEDULED"
+    elif not recent_message or not worker_active:
+        state = "STALLED"
+    elif delayed:
+        state = "DELAYED"
+    else:
+        state = "RUNNING"
+
+    labels = {
+        "RUNNING": ("Đang nhận và lưu dữ liệu", "success"),
+        "DELAYED": ("Đang ghi dữ liệu chậm", "warning"),
+        "STALLED": ("Không có bản ghi mới trong phiên", "danger"),
+        "IDLE_SCHEDULED": ("Ngoài giờ · dừng theo lịch", "neutral"),
+        "STOPPED_EARLY": ("Đã dừng trước giờ", "danger"),
+        "ERROR": ("Lỗi bộ thu thập dữ liệu", "danger"),
+    }
+    explanations = {
+        "RUNNING": "Bản ghi sổ lệnh mới được nhận và đã lưu.",
+        "DELAYED": f"Còn {queue_quote} quote, {queue_trade} giao dịch và {queue_bar} bar/cảnh báo trong hàng đợi; độ trễ ghi p95 {write_latency_p95:.0f} ms.",
+        "STALLED": f"Đang trong giờ khớp lệnh nhưng chưa nhận bản ghi mới trong {config.STATUS_LIVE_SECONDS} giây.",
+        "IDLE_SCHEDULED": "Ngoài giờ khớp lệnh; trạng thái này không phải lỗi kết nối.",
+        "STOPPED_EARLY": "Lượt thu thập gần nhất chưa xác nhận dừng và xả hàng đợi đúng lịch.",
+        "ERROR": "Có lỗi được ghi nhận ở kết nối hoặc quá trình lưu dữ liệu.",
+    }
+    missing_minutes = None
+    if stopped_early and stop_evidence and scheduled_stop:
+        missing_minutes = max(0, int((scheduled_stop - stop_evidence).total_seconds() + 59) // 60)
+        explanations[state] = (f"Lần cuối còn ghi nhận lúc {stop_evidence.strftime('%d/%m/%Y %H:%M:%S')} +07:00; "
+                               f"thiếu khoảng {missing_minutes} phút đến lịch dừng {config.COLLECTOR_STOP_AT.strftime('%H:%M')}.")
+    label, tone = labels[state]
+    return {
+        "state": state, "label": label, "tone": tone, "message": explanations[state],
+        "updated_at": now.isoformat(timespec="seconds"),
+        "last_received_at": received_at.isoformat(timespec="seconds") if received_at else None,
+        "last_persisted_at": persisted_at.isoformat(timespec="seconds") if persisted_at else None,
+        "last_activity_at": observed_at.isoformat(timespec="seconds") if observed_at else None,
+        "scheduled_stop_at": scheduled_stop.isoformat(timespec="seconds") if scheduled_stop else None,
+        "missing_minutes": missing_minutes, "queue_quote": queue_quote,
+        "queue_trade": queue_trade, "queue_bar": queue_bar,
+        "queue_raw_total": queue_raw_total, "queue_total": queue_total,
+        "write_latency_p95_ms": round(write_latency_p95, 1),
+        "status_live_seconds": config.STATUS_LIVE_SECONDS,
+        "write_lag_threshold_ms": config.STATUS_WRITE_LAG_MS,
+        "worker_active": bool(worker_active), "market_stream_expected": expected_stream,
+    }
 
 
 @app.get("/api/status")
@@ -450,7 +629,7 @@ def status():
             "trade_subscription_status","trade_subscription_topics","trade_persistence_status",
             "last_persisted_at","trade_messages_received","trade_messages_saved","trade_messages_dropped",
             "trade_messages_filtered","last_trade_received_at","last_trade_persisted_at","queue_depth",
-            "trade_queue_depth", "spool_write_errors", "spool_write_latency_ms_last",
+            "trade_queue_depth", "bar_queue_depth", "spool_write_errors", "spool_write_latency_ms_last",
             "spool_write_latency_ms_p95", "quote_db_write_latency_ms_last", "quote_db_write_latency_ms_p95",
             "trade_db_write_latency_ms_last", "trade_db_write_latency_ms_p95",
             "quote_received_per_second", "quote_persisted_per_second",
@@ -552,7 +731,29 @@ def status():
         except ValueError:
             persisted_lag = None
     processing_delayed = bool(expected_stream and (persisted_lag is None or persisted_lag > 15 or state.get("queue_depth", 0) > 250))
+    durable_depths = CollectorSpool.read_depths() if source == "ssi" else None
+    if durable_depths is not None:
+        # The durable journal is authoritative when a worker is gone; heartbeat
+        # counters can be stale and historically omitted the bar/alert backlog.
+        state.update(queue_depth=durable_depths["quote"],
+                     trade_queue_depth=durable_depths["trade"],
+                     bar_queue_depth=durable_depths["bar"],
+                     spool_queue_depths=durable_depths,
+                     spool_queue_total=sum(durable_depths.values()))
+        if worker_run and worker_run.get("ended_at"):
+            state["drain_complete"] = all(value == 0 for value in durable_depths.values())
+            state["drain_status"] = "complete" if state["drain_complete"] else "incomplete"
+    processing_delayed = bool(expected_stream and (
+        persisted_lag is None or persisted_lag > 15 or state.get("queue_depth", 0) > 250
+    ))
     worker_active = state.get("worker_status") in {"running", "heartbeat_delayed"} and state.get("worker_process_alive", True)
+    collection_state = _collection_machine_state(run=worker_run, worker_active=worker_active,
+        market_meta=market_meta, status_data=state, database_busy=database_busy)
+    # Throughput values are samples stored in the last heartbeat, not live counters.
+    if collection_state["state"] not in {"RUNNING", "DELAYED"} or not worker_active:
+        for key in ("quote_received_per_second", "quote_persisted_per_second",
+                    "trade_received_per_second", "trade_persisted_per_second"):
+            state[key] = None
     run_quote_persisted=run_persisted
     quote_pipeline=_derive_pipeline_state(expected_stream=expected_stream,worker_active=worker_active,
         connection_status=state.get("connection_status"),subscription_status=state.get("subscription_status"),
@@ -576,6 +777,7 @@ def status():
         "processing_delayed": processing_delayed,
         "quote_age_seconds": round(quote_age, 1) if quote_age is not None else None,
         "feed_state": feed_state,
+        "collection_state": collection_state,
         "realtime_verified": quote_pipeline["verified"],
         "quote_pipeline": quote_pipeline,
         "trade_feed_state": trade_pipeline["state"],
@@ -646,7 +848,7 @@ def price_history(symbol: str | None = None, limit: int = Query(default=10000, g
     selected = symbol.upper() if symbol and symbol.upper() not in ("ALL", "__ALL__") else None
     if selected:
         incomplete_date=_incomplete_session_date()
-        rows=database.fetch_historical_prices(selected,limit=limit,source="ssi",exclude_date=incomplete_date,
+        rows=database.fetch_historical_prices(selected,limit=limit,source="ssi",
                                               start_date=from_date,end_date=to_date)
         return {"source":"ssi","timeframe":"1d","symbols_count":1 if rows else 0,
                 "symbols":[selected] if rows else [],"series_by_symbol":{selected:rows} if rows else {},
@@ -654,7 +856,7 @@ def price_history(symbol: str | None = None, limit: int = Query(default=10000, g
                 "pending_session_date":incomplete_date,
                 "note":"Giá OHLC ngày lịch sử từ SSI Market Data API; không phải quote realtime hoặc dữ liệu sổ lệnh. SSI cung cấp giao dịch trực tiếp qua streaming và số liệu tổng hợp ngày; API lịch sử không trả lại từng khớp lệnh theo thời gian."}
     incomplete_date=_incomplete_session_date()
-    catalog=database.fetch_latest_historical_page(search=search,page=page,page_size=page_size,source="ssi",exclude_date=incomplete_date)
+    catalog=database.fetch_latest_historical_page(search=search,page=page,page_size=page_size,source="ssi")
     return {"source":"ssi","timeframe":"1d","symbols_count":catalog["total"],
             "page":catalog["page"],"page_size":catalog["page_size"],"total":catalog["total"],
             "rows":catalog["rows"],"history_sync":sync_status([row["symbol"] for row in catalog["rows"]]),
@@ -672,9 +874,9 @@ def market_leaders(limit: int = Query(default=25, ge=5, le=100), as_of: str | No
     cache_minute=int(datetime.now(config.TIMEZONE).timestamp()//60)
     selected_date=(as_of.replace("-","/")[:10] if as_of else None) or _incomplete_session_date()
     if selected_date and not as_of:
-        previous=database.fetch_market_breadth(limit=1000,source="ssi")
-        available=[row["trading_date"] for row in previous if str(row["trading_date"]).replace("/","-")<selected_date.replace("/","-")]
-        selected_date=available[-1] if available else None
+        previous_dates=database.recent_historical_dates("ssi",30)
+        available=[day for day in previous_dates if str(day).replace("/","-")<selected_date.replace("/","-")]
+        selected_date=available[0] if available else None
     rows=_cached_market_leaders(limit,cache_minute,selected_date)
     return {"source":"ssi","rows":rows,"count":len(rows),
             "as_of_date":selected_date,
@@ -1759,14 +1961,7 @@ def methodology():
             "askPrice1-3", "askVol1-3",
             "timestamp/tradingTime if actually present",
         ],
-        "metrics": [
-            {"name": "Mid-price", "formula": "(ask1 + bid1) / 2"},
-            {"name": "Quoted spread (bps)", "formula": "((ask1 - bid1) / mid-price) * 10000"},
-            {"name": "Bid/ask depth quantity", "formula": "sum of valid displayed volumes across up to 3 levels"},
-            {"name": "Bid/ask depth value", "formula": "sum(price * volume) across valid displayed levels"},
-            {"name": "Queue imbalance", "formula": "(bid depth quantity - ask depth quantity) / total depth quantity"},
-            {"name": "Value imbalance", "formula": "(bid depth value - ask depth value) / total depth value"},
-        ],
+        "metrics": FORMULAS,
         "interpretations": [
             {"metric": "Chênh lệch theo báo giá (quoted spread)", "meaning": "Chi phí tức thời quan sát được giữa giá mua tốt nhất và giá bán tốt nhất. Chênh lệch giá (spread) thấp thường thuận lợi hơn cho giao dịch nhỏ tại thời điểm ảnh chụp dữ liệu (snapshot).", "caveat": "Không tính phí, trượt giá, kích thước lệnh hay khả năng khớp; cần so sánh theo thời gian và giữa các mã cùng bối cảnh."},
             {"metric": "Độ sâu ba mức giá đầu (top-3 depth)", "meaning": "Giá trị chào mua/chào bán đang hiển thị trong ba mức giá tốt nhất. Độ sâu (depth) lớn biểu thị nhiều lượng niêm yết hơn gần giá hiện tại.", "caveat": "Lệnh có thể bị hủy; đây không phải thanh khoản thực hiện được hay toàn bộ sổ lệnh."},
@@ -1788,13 +1983,7 @@ def methodology():
             {"citation": "Cont, R., Kukanov, A. & Stoikov, S. (2014). The price impact of order book events.", "doi": "10.1093/jjfinec/nbt003", "relevance": "Phân tích OFI từ sự kiện sổ lệnh; SLI hiện đo queue imbalance snapshot, không đồng nhất với OFI."},
             {"citation": "Hyndman, R. J. & Fan, Y. (1996). Sample quantiles in statistical packages.", "doi": "10.1080/00031305.1996.10473566", "relevance": "Tham khảo phương pháp phân vị mẫu cho baseline cảnh báo."}
         ],
-        "limitations": [
-            "Top-3 displayed depth is not the full order book or guaranteed executable liquidity.",
-            "Imbalance describes the displayed book and is not a price prediction.",
-            "Missing fields remain unavailable; they are never replaced with zero.",
-            "Without a source timestamp, received_at_utc is only the local receive time.",
-            "Demo values are synthetic and must not be interpreted as market data.",
-        ],
+        "limitations": LIMITATIONS,
         "configuration": {
             "baseline_min_bars": config.BASELINE_MIN_BARS,
             "baseline_sessions": config.BASELINE_SESSIONS,
@@ -1815,6 +2004,153 @@ def methodology():
             "threshold_validation": "Công thức và tính nhân quả được kiểm thử tự động; hiệu quả dự báo/sinh lợi chưa được kiểm định ngoài mẫu.",
         },
     }
+
+
+def _build_datahub_backfill(days):
+    try:
+        for index, day in enumerate(days, start=1):
+            _datahub_backfill_state.update(session=day, done=index-1)
+            database.build_datahub_session_summary(day, "ssi")
+            _datahub_backfill_state.update(done=index)
+            time.sleep(0.15)
+        _datahub_backfill_state.update(running=False, session=None, error=None)
+    except Exception as exc:
+        _datahub_backfill_state.update(running=False, session=None, error=str(exc)[:240])
+
+
+def _schedule_datahub_backfill(days):
+    if not days or not _datahub_backfill_lock.acquire(blocking=False):
+        return
+    try:
+        market = get_market_state(get_clock_now(), "ALL")
+        if market.get("state") == "IN_SESSION":
+            _datahub_backfill_lock.release()
+            return
+        missing=[str(row["session_date"]) for row in days if not row.get("quality")]
+        if not missing:
+            _datahub_backfill_lock.release()
+            return
+        _datahub_backfill_state.update(running=True,done=0,total=len(missing),session=None,error=None)
+        def run():
+            try:
+                _build_datahub_backfill(missing)
+            finally:
+                _datahub_backfill_lock.release()
+        threading.Thread(target=run,name="datahub-session-summary",daemon=True).start()
+    except Exception:
+        _datahub_backfill_lock.release()
+        raise
+
+
+@app.get("/api/meta/pipeline")
+def datahub_pipeline():
+    current=status()
+    collection=current.get("collection_state") or {}
+    state=collection.get("state","STALLED")
+    tone=collection.get("tone","neutral")
+    queue=max(0,int(collection.get("queue_total") or 0))
+    queue_quote=max(0,int(collection.get("queue_quote") or 0))
+    queue_trade=max(0,int(collection.get("queue_trade") or 0))
+    queue_bar=max(0,int(collection.get("queue_bar") or 0))
+    worker=bool(collection.get("worker_active"))
+    db_busy=bool(current.get("status_db_busy"))
+    current_time=collection.get("updated_at")
+    last_received=collection.get("last_received_at")
+    last_saved=collection.get("last_persisted_at")
+    status_tone={"success":"ok","warning":"slow","danger":"blocked","neutral":"idle"}.get(tone,"idle")
+    nodes=[
+        {"id":"ssi","title":"SSI","tone":"ok" if worker and current.get("connection_status") in {"connected","subscribed","stale"} else status_tone,
+         "metric":str(current.get("subscription_ack_count") or 0)+" kênh đã xác nhận","at":last_received,"detail":"Nguồn SSI FastConnect; WebSocket chỉ được coi là có dữ liệu mới khi có bản ghi nhận thực tế."},
+        {"id":"collector","title":"Bộ thu thập","tone":status_tone,"metric":collection.get("label","Chưa xác định"),"at":current.get("worker_heartbeat_at"),"detail":collection.get("message","Chưa có trạng thái bộ thu thập.")},
+        {"id":"queue","title":"Hàng đợi","tone":"blocked" if queue>=5000 else "slow" if queue else "ok","metric":f"{queue_quote:,} quote · {queue_trade:,} giao dịch · {queue_bar:,} bar/cảnh báo","at":last_received,"detail":"Tốc độ nhận / ghi: " + (f"{current.get('quote_received_per_second') or 0:g} / {current.get('quote_persisted_per_second') or 0:g} quote/giây" if worker else "— / — khi bộ thu thập đã dừng")},
+        {"id":"database","title":"Cơ sở dữ liệu","tone":"blocked" if db_busy else "slow" if queue else "ok" if last_saved else "idle","metric":"Đang bận" if db_busy else "Đã lưu" if last_saved else "Chưa có mốc lưu","at":last_saved,"detail":"Độ trễ ghi p95: " + (f"{collection.get('write_latency_p95_ms',0):g} ms" if worker else "không có mẫu hiện hành")},
+        {"id":"analytics","title":"Tính sẵn","tone":"ok" if current.get("source")=="ssi" else "idle","metric":"SSI đã lưu · OHLC " + str((current.get("meta") or {}).get("latest_historical_date") or "chưa rõ"),"at":last_saved,"detail":"Các chỉ số được tính từ dữ liệu SSI hợp lệ và bar đã lưu; dữ liệu thiếu không được thay bằng 0."},
+        {"id":"ui","title":"Giao diện","tone":"ok","metric":"Sẵn sàng đọc trạng thái","at":current_time,"detail":"Giao diện đọc API; không tự mở kết nối WebSocket đến SSI."},
+    ]
+    links=["ok" if worker else "idle", "slow" if queue else "ok", "blocked" if db_busy else "slow" if queue else "ok", "ok" if current.get("source")=="ssi" else "idle", "ok"]
+    recent=database.recent_collector_runs(20)
+    errors=[{"at":run.get("ended_at") or run.get("heartbeat_at") or run.get("started_at"),"message":str(run.get("last_error") or "").strip()[:220]}
+            for run in recent if str(run.get("last_error") or "").strip()][:3]
+    if not errors and db_busy:errors=[{"at":current_time,"message":"Cơ sở dữ liệu đang bận khi ghi hoặc đọc trạng thái."}]
+    if not errors:errors=[{"at":None,"message":"Chưa ghi nhận lỗi gần đây trong các lượt thu thập mới nhất."}]
+    return {"source":"ssi","updated_at":current_time,"state":state,"tone":tone,"nodes":nodes,"links":links,
+            "errors":errors,"oldest_pending_age_seconds":None,"oldest_pending_note":"Chưa có mốc thời gian riêng cho mục cũ nhất trong hàng đợi.",
+            "queue_total":queue,"queue_quote":queue_quote,"queue_trade":queue_trade,"queue_bar":queue_bar,
+            "quote_received_per_second":current.get("quote_received_per_second") if worker else None,
+            "quote_persisted_per_second":current.get("quote_persisted_per_second") if worker else None,
+            "last_received_at":last_received,"last_persisted_at":last_saved}
+
+
+@app.get("/api/meta/coverage")
+def datahub_coverage(sessions: int = Query(default=10, ge=1, le=10)):
+    rows=database.recent_datahub_sessions(sessions,"ssi")
+    market=get_market_state(get_clock_now(),"ALL")
+    if rows and market.get("state")!="IN_SESSION":
+        try:_schedule_datahub_backfill(rows)
+        except Exception as exc:_datahub_backfill_state.update(error=str(exc)[:240])
+    current=status()
+    return {"source":"ssi","sessions":rows,"summary_job":dict(_datahub_backfill_state),
+            "pending_queue":int((current.get("collection_state") or {}).get("queue_total") or 0),
+            "generated_at":get_clock_now().isoformat(timespec="seconds"),
+            "definition":"Phần trăm số ô mã-phút có bar liên tục đã lưu so với lịch liên tục theo sàn; ô nghỉ trưa được loại khỏi mẫu."}
+
+
+@app.get("/api/meta/quality")
+def datahub_quality(session: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    result=database.datahub_session_quality(session,"ssi")
+    if result is None:return {"session_date":session,"status":"not_ready","message":"Chưa có bản tổng hợp chất lượng cho phiên này; trang không quét bảng dữ liệu thô khi người dùng mở."}
+    total=int(result.get("total_records") or 0);invalid=int(result.get("invalid_records") or 0)
+    reasons=result.get("reason_counts") or {}
+    if sum(int(value or 0) for value in reasons.values())!=invalid:
+        result["reason_counts_reconciled"]=False
+    else:result["reason_counts_reconciled"]=True
+    result["status"]="ready" if total else "no_data"
+    result["valid_rate"]=result.get("valid_records",0)/total if total else None
+    result["source_note"]="Tổng hợp từ bản ghi SSI đã lưu; bản ghi trùng được thống kê riêng từ nhật ký bộ thu thập."
+    return result
+
+
+@app.get("/api/meta/formulas")
+def datahub_formulas():
+    return {"source":"src/sli/formulas.py","formulas":FORMULAS,"references":methodology().get("references",[])}
+
+
+@app.get("/api/meta/parameters")
+def datahub_parameters():
+    schedules={board:[{"bat_dau":start.strftime("%H:%M"),"ket_thuc":end.strftime("%H:%M"),"trang_thai":state,"pha":phase}
+                      for start,end,state,phase in segments]
+               for board,segments in config.MARKET_SESSION_SCHEDULES.items()}
+    rows=[
+        {"name":"Ngưỡng độ phủ nhóm độ sâu","value":config.DEPTH_COVERAGE_THRESHOLD,"unit":"tỷ lệ","detail":"Tỷ lệ mã có đủ dữ liệu trong nhóm trước khi tổng hợp.","kind":"Tham số thiết kế"},
+        {"name":"Số snapshot tối thiểu mỗi bar","value":config.MIN_BAR_SNAPSHOTS,"unit":"snapshot","detail":"Bar dưới mức này được đánh dấu thưa.","kind":"Tham số thiết kế"},
+        {"name":"Baseline tối thiểu","value":config.MIN_BASELINE_SESSIONS,"unit":"phiên và bar hợp lệ","detail":f"Cửa sổ tối đa {config.BASELINE_SESSIONS} phiên; cần tối thiểu {config.BASELINE_MIN_BARS} bar hợp lệ.","kind":"Tham số thiết kế"},
+        {"name":"Thời hạn nhận bản ghi trực tiếp","value":config.STATUS_LIVE_SECONDS,"unit":"giây","detail":"Quá khoảng này mà không có message mới trong phiên thì không xác nhận đang nhận dữ liệu.","kind":"Tham số vận hành"},
+        {"name":"Ngưỡng báo ghi chậm","value":config.STATUS_WRITE_LAG_MS,"unit":"ms p95","detail":"Ghi chậm khi p95 vượt ngưỡng hoặc còn hàng đợi.","kind":"Tham số vận hành"},
+        {"name":"Giờ chạy bộ thu thập","value":f"{config.COLLECTOR_START_AT:%H:%M}–{config.COLLECTOR_STOP_AT:%H:%M}","unit":"giờ Việt Nam","detail":"Cấu hình giám sát; lịch liên tục theo sàn nằm bên dưới.","kind":"Tham số vận hành"},
+        {"name":"Bước giá HOSE","value":"10 / 50 / 100","unit":"đồng/cổ phiếu","detail":"Theo các vùng giá trong hàm bước giá hiện hành.","kind":"Quy tắc thị trường"},
+        {"name":"Bước giá HNX / UPCoM","value":"100","unit":"đồng/cổ phiếu","detail":"Quy tắc bước giá được dùng để kiểm tra báo giá.","kind":"Quy tắc thị trường"},
+        {"name":"Thời gian chờ lệnh còn lại tối đa","value":"Chưa cấu hình","unit":"—","detail":"Không có tham số CARRY_MAX_MIN trong mã hiện tại.","kind":"Không áp dụng"},
+    ]
+    return {"parameters":rows,"exchange_schedules":schedules,"timezone":"UTC+07:00"}
+
+
+@app.get("/api/meta/validation")
+def datahub_validation():
+    return {"validations":[
+        {"id":"formula_example","name":"Đối chiếu công thức bằng ví dụ số","status":"Có thể tái lập trong tab Công thức","result":"Ví dụ minh họa chạy cùng biểu thức công bố trên trình duyệt; chưa phải kiểm định dữ liệu thị trường."},
+        {"id":"out_of_sample","name":"Hiệu chuẩn ngoài mẫu","status":"Chưa thực hiện","result":"Chưa có báo cáo hiệu chuẩn hoặc tập kiểm định ngoài mẫu được lưu."},
+        {"id":"amihud_convergence","name":"Đối chiếu với thước đo Amihud","status":"Chưa thực hiện","result":"Chưa có kết quả đối chiếu và chưa đủ bằng chứng về độ phủ giao dịch theo phiên."},
+        {"id":"failure_cases","name":"Thử lỗi mất kết nối và dữ liệu đến muộn","status":"Chưa thực hiện trong lần nghiệm thu này","result":"Trạng thái lỗi có mã xử lý; cần ghi kết quả chạy kịch bản lỗi khi nghiệm thu."},
+    ],"source":"Trạng thái kiểm chứng không được suy ra chỉ từ việc công thức có trong mã."}
+
+
+@app.get("/api/about/stats")
+def about_stats():
+    now = time.monotonic()
+    if _about_stats_cache["value"] is None or now >= _about_stats_cache["expires_at"]:
+        _about_stats_cache["value"] = database.fetch_about_stats()
+        _about_stats_cache["expires_at"] = now + 600
+    return _about_stats_cache["value"]
 
 
 @app.post("/api/collector/start")

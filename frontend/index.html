@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#008A45">
   <title>Stock Liquidity Intelligence</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=81">
+  <link rel="stylesheet" href="/assets/styles.css?v=111">
 </head>
 <body>
   <div id="onboarding" class="onboarding hidden" hidden>
@@ -56,7 +56,7 @@
       <div class="header-status">
         <span id="mode-badge" class="badge badge-demo">MÔ PHỎNG (DEMO)</span><span id="connection-dot" class="status-dot"></span>
         <span id="connection-label">Đang tải trạng thái</span><span class="status-divider"></span>
-        <span class="muted">Cập nhật lần cuối</span><strong id="last-update">—</strong>
+        <span class="muted">Cập nhật trạng thái lúc</span><strong id="last-update">—</strong>
         <button id="open-connection-dialog" class="button button-primary header-connect-button" type="button">Kết nối dữ liệu</button>
       </div>
     </header>
@@ -65,8 +65,9 @@
       <button data-route="watchlist" class="nav-item">Danh mục của tôi</button>
       <button data-route="detail" class="nav-item">Chi tiết cổ phiếu</button>
       <button data-route="rankings" class="nav-item">Xếp hạng</button>
+      <button data-route="alerts" class="nav-item">Cảnh báo</button>
       <button data-route="methodology" class="nav-item">Dữ liệu & phương pháp</button>
-      <details class="nav-secondary"><summary>Khác</summary><div><button data-route="guide" class="nav-item">Hướng dẫn</button><button data-route="intro" class="nav-item">Giới thiệu</button></div></details>
+      <button data-route="about" class="nav-item">Giới thiệu về dự án</button>
     </nav>
     <main class="page-shell">
       <div id="global-notice" class="notice notice-demo"><span class="notice-icon">i</span><span id="notice-text">Đang tải dữ liệu…</span></div>
@@ -196,35 +197,50 @@
       </section>
 
       <section id="view-methodology" class="view hidden">
-        <div class="page-heading"><div><p class="eyebrow">NGUỒN DỮ LIỆU · CÁCH TÍNH · GIỚI HẠN</p><h1>Dữ liệu & phương pháp</h1><p>Dữ liệu đến từ đâu, hệ thống xử lý ra sao và mỗi chỉ số có ý nghĩa gì?</p></div></div>
-        <div class="content-grid">
-          <article class="panel methodology-collector"><div class="panel-heading"><div><p class="eyebrow">GIÁM SÁT NGUỒN DỮ LIỆU</p><h2>Trạng thái kết nối SSI FastConnect</h2><p>Tiến trình thu thập riêng nhận báo giá (quote) và khớp lệnh từ SSI, rồi lưu vào SQLite. Trạng thái tự cập nhật mỗi 5 giây.</p></div></div><div id="collector-status" class="collector-status" aria-live="polite"></div><p class="small-note">Báo giá sổ lệnh chỉ cập nhật khi tiến trình SSI đang chạy và thị trường gửi dữ liệu trong phiên liên tục. Ngoài thời gian đó, hệ thống có thể hiển thị OHLC lịch sử; dữ liệu lịch sử không được gắn nhãn trực tiếp (LIVE).</p></article>
-          <article class="panel methodology-pipeline"><div class="panel-heading"><div><p class="eyebrow">ĐƯỜNG ĐI CỦA DỮ LIỆU</p><h2>Hệ thống xử lý như thế nào?</h2><p>Mỗi message đi qua các bước sau trước khi xuất hiện trên bảng tổng quan.</p></div></div><ol class="pipeline"><li><b>SSI FastConnect WebSocket</b><span>Xác thực bằng thông tin SSI rồi đăng ký kênh báo giá (quote).</span></li><li><b>Kiểm tra</b><span>Chuẩn hóa trường; dữ liệu thiếu được giữ là giá trị rỗng (null).</span></li><li><b>Cơ sở dữ liệu SQLite</b><span>Lưu ảnh chụp dữ liệu (snapshot), loại thông tin nhạy cảm.</span></li><li><b>Tính chỉ số</b><span>Tính chênh lệch giá (spread), độ sâu (depth) và mất cân bằng (imbalance).</span></li><li><b>Bảng tổng quan (dashboard)</b><span>Đọc dữ liệu đã lưu.</span></li></ol></article>
-          <article class="panel panel-wide methodology-methods"><div class="panel-heading"><div><p class="eyebrow">GIẢI THÍCH CÁC CHỈ SỐ</p><h2>Công thức và cách diễn giải</h2><p>Xem ý nghĩa và giới hạn ngay dưới từng công thức.</p></div></div><div id="method-content"></div><div class="method-params"><h3>Tham số baseline danh mục theo dõi</h3><p><strong>MIN_BASELINE_SESSIONS = 3</strong>: số phiên đã hoàn tất tối thiểu trước phiên được đánh giá.</p><p><strong>BASELINE_MIN_BARS = 60</strong>: số bar hợp lệ tối thiểu. Ưu tiên dữ liệu cùng pha OPEN/MID/CLOSE; khi pha hiện tại chưa đạt điều kiện, dùng bar gộp các pha của chính mã nếu vẫn đủ số phiên và bar.</p><p><strong>PEER_MIN_SIZE = 20</strong>: số mã so sánh tối thiểu trước khi mở rộng nhóm từ cùng sàn/cùng bước giá sang cùng sàn rồi toàn thị trường. Phân vị và nhãn thị trường là mô tả tương đối; không thay baseline riêng của mã.</p><p>Baseline chỉ lấy phiên trước ngày đánh giá; quote stale trong phiên không được coi là trạng thái mới. Giá trị hoạt động lấy từ TradeMessage khi có, nếu thiếu thì ghi rõ nguồn/cửa sổ DailyOhlc SSI.</p></div></article>
+        <div class="datahub-heading"><div><p class="eyebrow">NGUỒN DỮ LIỆU · PHƯƠNG PHÁP · KIỂM CHỨNG</p><h1>Dữ liệu & phương pháp</h1><p>Trung tâm quan sát đường đi của dữ liệu SSI, độ phủ phiên và cách tính chỉ số.</p></div><span id="datahub-updated">Đang lấy trạng thái…</span></div>
+        <div id="datahub-status-strip" class="datahub-status-strip" aria-label="Trạng thái dữ liệu">
+          <div><small>Nguồn dữ liệu</small><strong id="dh-source">SSI FastConnect</strong></div>
+          <div data-tone="neutral"><small>Trạng thái thu thập</small><strong id="dh-state">Đang tải trạng thái…</strong></div>
+          <div><small>Bản ghi cuối nhận được</small><strong id="dh-received">—</strong></div>
+          <div><small>Độ phủ phiên gần nhất</small><strong id="dh-coverage">Đang tải…</strong></div>
+        </div>
+        <div class="datahub-tabs" role="tablist" aria-label="Các phần dữ liệu và phương pháp">
+          <button id="dh-tab-flow" role="tab" aria-selected="true" aria-controls="dh-panel-flow" tabindex="0" data-tab="flow">Luồng dữ liệu</button>
+          <button id="dh-tab-coverage" role="tab" aria-selected="false" aria-controls="dh-panel-coverage" tabindex="-1" data-tab="coverage">Độ phủ và chất lượng</button>
+          <button id="dh-tab-formulas" role="tab" aria-selected="false" aria-controls="dh-panel-formulas" tabindex="-1" data-tab="formulas">Công thức</button>
+          <button id="dh-tab-parameters" role="tab" aria-selected="false" aria-controls="dh-panel-parameters" tabindex="-1" data-tab="parameters">Tham số và kiểm chứng</button>
+          <button id="dh-tab-limits" role="tab" aria-selected="false" aria-controls="dh-panel-limits" tabindex="-1" data-tab="limits">Hạn chế và nguồn</button>
+        </div>
+        <div class="datahub-panels">
+          <section id="dh-panel-flow" class="datahub-panel" role="tabpanel" aria-labelledby="dh-tab-flow" data-panel="flow">
+            <div class="datahub-panel-heading"><div><h2>Luồng dữ liệu SSI</h2><p>Dữ liệu đi từ luồng SSI đến giao diện qua bộ thu thập, hàng đợi bền và cơ sở dữ liệu.</p></div><span id="dh-flow-status" class="datahub-chip">Chưa cập nhật</span></div>
+            <div id="dh-pipeline" class="datahub-pipeline" aria-label="Sơ đồ sáu bước xử lý dữ liệu"></div>
+            <p class="datahub-explain">SSI gửi bản tin → bộ thu thập chuẩn hóa và kiểm tra → hàng đợi lưu bền → cơ sở dữ liệu → lớp tính sẵn → giao diện đọc kết quả. Giao diện không tự kết nối WebSocket.</p>
+            <div id="dh-flow-detail" class="datahub-detail" aria-live="polite"><strong>Chọn một bước trong sơ đồ</strong><p>Thông tin định nghĩa, số đo và hướng kiểm tra sẽ hiện ở đây.</p></div>
+          </section>
+          <section id="dh-panel-coverage" class="datahub-panel" role="tabpanel" aria-labelledby="dh-tab-coverage" data-panel="coverage" hidden>
+            <div class="datahub-panel-heading"><div><h2>Độ phủ theo phiên</h2><p>Mỗi ô biểu thị tỷ lệ mã-phút có bar liên tục đã lưu trong khoảng 10 phút; giờ nghỉ trưa được gạch chéo.</p></div><span id="dh-coverage-job" class="datahub-chip">Chưa tải</span></div>
+            <div class="datahub-heat-legend"><span><i class="heat-low"></i>Thiếu dữ liệu</span><span><i class="heat-high"></i>Đủ dữ liệu</span><span><i class="heat-lunch"></i>Nghỉ trưa</span><span>09:00–15:00 · giờ Việt Nam</span></div>
+            <div id="dh-heatmap" class="datahub-heatmap" aria-live="polite"></div>
+            <div id="dh-quality-detail" class="datahub-quality-detail"><strong>Chọn một phiên</strong><p>Tỷ lệ hợp lệ, lý do loại, OHLC và lượt thu thập sẽ hiện ở đây.</p></div>
+          </section>
+          <section id="dh-panel-formulas" class="datahub-panel" role="tabpanel" aria-labelledby="dh-tab-formulas" data-panel="formulas" hidden>
+            <div class="datahub-panel-heading"><div><h2>Công thức tài chính</h2><p>Định nghĩa lấy từ danh mục công thức dùng chung với API; nhập ví dụ để tính lại ngay.</p></div></div>
+            <div class="datahub-formula-layout"><nav id="dh-formula-list" class="datahub-formula-list" aria-label="Chọn công thức"></nav><div id="dh-formula-detail" class="datahub-formula-detail"><p>Đang tải công thức…</p></div></div>
+          </section>
+          <section id="dh-panel-parameters" class="datahub-panel" role="tabpanel" aria-labelledby="dh-tab-parameters" data-panel="parameters" hidden>
+            <div class="datahub-panel-heading"><div><h2>Tham số đang áp dụng</h2><p>Đọc trực tiếp từ cấu hình; các kết quả nghiên cứu chưa làm được ghi rõ.</p></div></div>
+            <div class="datahub-parameter-layout"><div id="dh-parameters" class="datahub-parameters"></div><div><h3>Kết quả kiểm chứng</h3><div id="dh-validations" class="datahub-validations"></div><h3>Lịch liên tục theo sàn</h3><div id="dh-schedules" class="datahub-schedules"></div></div></div>
+          </section>
+          <section id="dh-panel-limits" class="datahub-panel" role="tabpanel" aria-labelledby="dh-tab-limits" data-panel="limits" hidden>
+            <div class="datahub-panel-heading"><div><h2>Hạn chế, nguồn và phiên bản</h2><p>Phạm vi diễn giải, tài liệu nền và dấu phiên bản đang chạy.</p></div></div>
+            <div class="datahub-limit-layout"><div><h3>Giới hạn sử dụng</h3><ul id="dh-limitations"></ul><p id="dh-version-note" class="datahub-source-note">Đang tải thông tin phiên bản…</p></div><div><h3>Nguồn tham khảo</h3><div id="dh-references" class="datahub-references"></div></div></div>
+          </section>
         </div>
       </section>
 
-      <section id="view-guide" class="view hidden">
-        <div class="page-heading"><div><p class="eyebrow">BẮT ĐẦU NHANH</p><h1>Hướng dẫn sử dụng</h1><p>Đọc dữ liệu theo thứ tự để phân biệt ảnh chụp dữ liệu (snapshot), chỉ số (metric) và cảnh báo.</p></div><div class="guide-heading-actions"><button id="restart-product-tour" class="button button-secondary" type="button">Chạy hướng dẫn tương tác</button><button class="button button-primary" data-route="overview">Mở tổng quan →</button></div></div>
-        <div class="guide-steps">
-          <article><span>01</span><h2>Kiểm tra trạng thái</h2><p>Xem nhãn mô phỏng/trực tiếp (DEMO/LIVE), trạng thái bộ thu thập dữ liệu (collector) và thời điểm nhận ảnh chụp dữ liệu (snapshot) gần nhất.</p></article>
-          <article><span>02</span><h2>Chọn mã và cửa sổ dữ liệu</h2><p>Lọc mã cổ phiếu và số ảnh chụp dữ liệu (snapshot) dùng để tổng hợp các chỉ tiêu.</p></article>
-          <article><span>03</span><h2>Đọc chênh lệch giá (spread) và độ sâu sổ lệnh (depth)</h2><p>Chênh lệch giá (spread) đo khoảng cách giá mua mức 1 (bid 1) và giá bán mức 1 (ask 1). Độ sâu (depth) là lượng niêm yết tối đa ba mức giá.</p></article>
-          <article><span>04</span><h2>Kiểm tra cảnh báo</h2><p>Đọc chỉ số (metric) hiện tại, mốc tham chiếu (baseline), số mẫu và lý do. Thiếu dữ liệu lịch sử thì chưa phát cảnh báo theo phân vị (percentile).</p></article>
-        </div>
-        <article class="panel disclaimer"><h2>Giới hạn diễn giải</h2><p>Ảnh chụp sổ lệnh (snapshot) có thể thay đổi hoặc bị hủy trước khi khớp. Mất cân bằng khối lượng chờ (queue imbalance) mô tả lượng niêm yết tại thời điểm quan sát, không dự báo giá và không phải khuyến nghị đầu tư.</p></article>
-      </section>
-
-      <section id="view-intro" class="view hidden">
-        <div class="page-heading"><div><p class="eyebrow">GIỚI THIỆU</p><h1>Stock Liquidity Intelligence</h1><p>Hệ thống phân tích và giám sát thanh khoản cổ phiếu từ dữ liệu sổ lệnh.</p></div></div>
-        <div class="content-grid intro-overview-grid">
-          <article class="panel"><span class="eyebrow">MỤC TIÊU</span><h2>Nhìn vào điều kiện giao dịch đang niêm yết</h2><p>SLI quan sát giá và khối lượng chờ mua/bán để mô tả chênh lệch giá (spread), độ sâu sổ lệnh (depth) và mức cân bằng giữa hai phía.</p></article>
-          <article class="panel"><span class="eyebrow">PHẠM VI</span><h2>Hỗ trợ quan sát, không thực hiện giao dịch</h2><p>Sản phẩm không đặt lệnh, không khẳng định có thể dự báo chiều giá và không đảm bảo ảnh chụp dữ liệu (snapshot) sẽ khớp được.</p></article>
-          <article class="panel"><span class="eyebrow">CÁCH ĐỌC</span><h2>Mỗi chỉ số (metric) có công thức và giới hạn</h2><p>Chỉ tiêu được tính từ dữ liệu hợp lệ; trường thiếu được đánh dấu không khả dụng thay vì tự thay bằng 0.</p></article>
-          <article class="panel"><span class="eyebrow">VẤN ĐỀ NGHIÊN CỨU</span><h2>Giá khớp chưa cho thấy toàn bộ điều kiện đang chờ</h2><p>Giá và khối lượng khớp lệnh chưa mô tả đầy đủ điều kiện giao dịch đang hiển thị. SLI bổ sung quan sát khoảng cách giá mua – bán (bid–ask), khối lượng niêm yết và cách các chỉ tiêu thay đổi theo thời gian.</p></article>
-          <article class="panel"><span class="eyebrow">ĐẦU RA</span><h2>Quy trình có thể kiểm tra và tái lập</h2><p>Bộ thu thập dữ liệu (collector), kho ảnh chụp dữ liệu (snapshot) cục bộ, phân tích (analytics), bảng tổng quan, biểu đồ, xếp hạng và cảnh báo dựa trên mốc tham chiếu (baseline) từng mã.</p></article>
-          <article class="panel"><span class="eyebrow">GIỚI HẠN</span><h2>Chỉ báo quan sát, không phải lời khuyên đầu tư</h2><p>Dữ liệu ba mức giá đầu không đại diện toàn bộ sổ lệnh (order book); lệnh niêm yết có thể thay đổi trước khi khớp. Cảnh báo là quy tắc thống kê của sản phẩm, không phải chuẩn pháp lý hay khuyến nghị đầu tư.</p></article>
-        </div>
+      <section id="view-about" class="view hidden" aria-labelledby="about-title">
+        <div id="about-content" class="about-content" aria-live="polite"></div>
       </section>
     </main>
     <footer class="app-footer"><span>Stock Liquidity Intelligence (SLI)</span><span>Ảnh chụp sổ lệnh (snapshot) · Không phải khuyến nghị đầu tư</span></footer>
@@ -251,11 +267,21 @@
   </div>
   <script src="/assets/interactions.js?v=7" defer></script>
   <script src="/assets/product-tour.js?v=1" defer></script>
-  <script src="/assets/app.js?v=62" defer></script>
+  <script src="/assets/app.js?v=65" defer></script>
   <script src="/assets/enhancements.js?v=166" defer></script>
   <script src="/assets/watchlist.js?v=13" defer></script>
+  <script src="/assets/datahub.js?v=4" defer></script>
+  <script src="/assets/about.js?v=2" defer></script>
 </body>
 </html>
+
+
+
+
+
+
+
+
 
 
 

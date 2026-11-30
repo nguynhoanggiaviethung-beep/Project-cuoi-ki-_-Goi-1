@@ -74,6 +74,7 @@ def _drain_quote_trade_spool(runtime, run_id, timeout_seconds=3600):
     while True:
         remaining = _spool_depths()
         runtime.update(queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
+                       bar_queue_depth=remaining["bar"],
                        drain_status="draining", drain_complete=False)
         if remaining["quote"] == 0 and remaining["trade"] == 0:
             return True
@@ -81,7 +82,7 @@ def _drain_quote_trade_spool(runtime, run_id, timeout_seconds=3600):
             print(f"Hết thời gian xả quote/trade; spool vẫn giữ nguyên: {remaining}.", flush=True)
             return False
 
-        replay = SsiCollector(runtime, worker_id="offline-spool-recovery")
+        replay = SsiCollector(runtime, worker_id="offline-spool-recovery", process_bars=False)
         replay._stop.set()  # writer-only mode: do not authenticate or connect to SSI
         before = (remaining["quote"], remaining["trade"])
         try:
@@ -94,6 +95,7 @@ def _drain_quote_trade_spool(runtime, run_id, timeout_seconds=3600):
 
         after = _spool_depths()
         runtime.update(queue_depth=after["quote"], trade_queue_depth=after["trade"],
+                       bar_queue_depth=after["bar"],
                        drain_status="draining")
         try:
             ops_status.write_collector_heartbeat(run_id, __import__("os").getpid(), runtime.snapshot())
@@ -110,7 +112,7 @@ def _drain_quote_trade_spool(runtime, run_id, timeout_seconds=3600):
             pause = 2.0
 
 
-def _drain_bar_spool(process, timeout_seconds=3600):
+def _drain_bar_spool(process, timeout_seconds=4 * 3600, runtime=None):
     """Wait for the live bar worker after quote/trade persistence has caught up."""
     if _spool_depths()["bar"] == 0:
         if process and process.poll() is None:
@@ -125,7 +127,11 @@ def _drain_bar_spool(process, timeout_seconds=3600):
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 return _spool_depths()["bar"] == 0
-            if _spool_depths()["bar"] == 0:
+            remaining = _spool_depths()
+            if runtime is not None:
+                runtime.update(queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
+                               bar_queue_depth=remaining["bar"], drain_status="draining")
+            if remaining["bar"] == 0:
                 return True
             time.sleep(2)
         print(f"Hết thời gian xử lý bar; còn {_spool_depths()['bar']} bar trong spool.", flush=True)
@@ -140,13 +146,108 @@ def _drain_bar_spool(process, timeout_seconds=3600):
                 process.wait(timeout=10)
 
 
+def _run_ohlc_catchup() -> int:
+    """After a clean offline drain, fetch missing completed OHLC sessions."""
+    script = ROOT / "scripts" / "ohlc_catchup_worker.py"
+    if not script.is_file():
+        print("Không tìm thấy OHLC catch-up worker; spool đã được xả nhưng OHLC chưa được đồng bộ.", flush=True)
+        return 1
+    print("Spool đã rỗng; bắt đầu catch-up OHLC các phiên gần nhất.", flush=True)
+    result = subprocess.run(
+        [sys.executable, "-u", str(script), "--allow-weekend"], cwd=ROOT,
+        env={**__import__("os").environ, "PYTHONUTF8": "1"}, check=False,
+    )
+    print(f"OHLC catch-up kết thúc với mã {result.returncode}.", flush=True)
+    return int(result.returncode)
+
+
+def _run_offline_spool_recovery() -> int:
+    """Replay durable pending data outside market hours without connecting to SSI."""
+    remaining = _spool_depths()
+    if not any(remaining.values()):
+        print("Spool đã rỗng; kiểm tra/bù OHLC ngoài phiên.", flush=True)
+        return _run_ohlc_catchup()
+
+    lock = CollectorWorkerLock(config.DB_PATH)
+    try:
+        lock.acquire()
+    except WorkerAlreadyRunning:
+        print(f"Còn spool {remaining}, nhưng collector đang giữ khóa; bỏ qua replay trùng.", flush=True)
+        return 0
+
+    runtime = RuntimeState()
+    runtime.update(connection_status="disconnected", provider="SSI FastConnect · phục hồi spool",
+                   queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
+                   bar_queue_depth=remaining["bar"], drain_complete=False, drain_status="draining",
+                   quote_persistence_status="retrying" if remaining["quote"] else "saved",
+                   trade_persistence_status="retrying" if remaining["trade"] else "saved")
+    run_id = None
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = None
+    complete = False
+    try:
+        database.close_abandoned_collector_runs()
+        worker_id = "offline-spool-recovery-" + str(uuid.uuid4())
+        run_id = database.start_collector_run(worker_id, __import__("os").getpid(), track_trade_session=False)
+        runtime.update(collector_run_id=run_id, worker_id=worker_id)
+        database.set_collector_run_status(run_id, "running")
+        heartbeat_thread = threading.Thread(
+            target=_heartbeat_during_drain, args=(heartbeat_stop, runtime, run_id),
+            name="sli-offline-drain-heartbeat", daemon=True)
+        heartbeat_thread.start()
+        ops_status.write_collector_heartbeat(run_id, __import__("os").getpid(), runtime.snapshot())
+
+        print(f"Bắt đầu phục hồi spool ngoài phiên: quote={remaining['quote']}, "
+              f"trade={remaining['trade']}, bar={remaining['bar']}.", flush=True)
+        quote_trade_ok = _drain_quote_trade_spool(runtime, run_id)
+        bar_ok = _drain_bar_spool(None, runtime=runtime) if quote_trade_ok else False
+        remaining = _spool_depths()
+        complete = all(value == 0 for value in remaining.values()) and quote_trade_ok and bar_ok
+        runtime.update(queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
+                       bar_queue_depth=remaining["bar"], drain_complete=complete,
+                       drain_status="complete" if complete else "incomplete")
+        if not complete:
+            runtime.update(last_error=(runtime.snapshot().get("last_error") or
+                "Phục hồi ngoài phiên chưa xong; các mục còn lại vẫn được giữ trong spool."))
+        database.finish_collector_run(run_id, "stopped" if complete else "drain_incomplete", runtime.snapshot())
+        print("Đã xả hết spool ngoài phiên." if complete else
+              f"Chưa xả hết spool; còn quote={remaining['quote']}, trade={remaining['trade']}, bar={remaining['bar']}.",
+              flush=True)
+    except Exception as exc:
+        remaining = _spool_depths()
+        runtime.update(queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
+                       bar_queue_depth=remaining["bar"], drain_complete=False, drain_status="incomplete",
+                       last_error=f"Phục hồi spool ngoài phiên: {type(exc).__name__}: {str(exc)[:180]}")
+        print(f"Phục hồi spool lỗi; dữ liệu còn trong spool để thử lại: {type(exc).__name__}: {exc}", flush=True)
+        if run_id:
+            try:
+                database.finish_collector_run(run_id, "drain_incomplete", runtime.snapshot())
+            except Exception as status_exc:
+                print(f"Không ghi được trạng thái phục hồi: {type(status_exc).__name__}: {status_exc}", flush=True)
+    finally:
+        heartbeat_stop.set()
+        if heartbeat_thread:
+            heartbeat_thread.join(timeout=6)
+        if run_id:
+            try:
+                ops_status.write_collector_heartbeat(run_id, __import__("os").getpid(), runtime.snapshot())
+            except Exception as exc:
+                print(f"Không ghi được heartbeat phục hồi cuối: {type(exc).__name__}: {exc}", flush=True)
+        daily_archive.close_all()
+        lock.release()
+    if complete:
+        # Release the collector lock before the separate REST writer starts.
+        _run_ohlc_catchup()
+    return 0 if complete else 1
+
+
 def main() -> int:
     configure_logging("collector")
     now = datetime.now(config.TIMEZONE)
     if (now.weekday() >= 5 or now.date().isoformat() in config.MARKET_HOLIDAYS
             or now.time() < datetime_time(8, 55) or now.time() >= datetime_time(15, 5)):
-        print("Ngoài cửa sổ thu thập 08:55–15:05 ngày giao dịch; không khởi chạy collector.", flush=True)
-        return 0
+        print("Ngoài cửa sổ thu thập 08:55–15:05; kiểm tra spool và chỉ chạy phục hồi ghi dữ liệu.", flush=True)
+        return _run_offline_spool_recovery()
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stop.set())

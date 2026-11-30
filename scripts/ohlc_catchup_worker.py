@@ -7,6 +7,7 @@ The dashboard stays read-only; it displays the newest OHLC already persisted.
 from __future__ import annotations
 
 import json
+import argparse
 import os
 import sys
 import tempfile
@@ -143,9 +144,14 @@ def _sync_day(market_data, collector, day: datetime.date, report: dict,
                           message="Tạm dừng catch-up khi gần tới giờ mở cửa; sẽ tiếp tục ở lượt kế tiếp.")
             _write_report(report)
             return 1, False
-        status = "probe_error" if probe_errors else "no_session_data"
-        message = ("SSI chưa xác nhận được dữ liệu phiên; sẽ thử ở lượt catch-up tiếp theo."
-                   if probe_errors else "SSI không trả OHLC cho các mã kiểm tra ở ngày này; bỏ qua để tránh gọi thừa toàn bộ danh mục.")
+        status = "probe_error" if probe_errors else ("incomplete" if existing else "no_session_data")
+        if probe_errors:
+            message = "SSI chưa xác nhận được dữ liệu phiên; sẽ thử ở lượt catch-up tiếp theo."
+        elif existing:
+            message = (f"SSI chưa trả OHLC cho nhóm mã kiểm tra; database đang có {len(existing)}/{len(symbols)} mã. "
+                       "Giữ dữ liệu đã lưu và thử lại phần còn thiếu ở lượt sau.")
+        else:
+            message = "SSI không trả OHLC cho nhóm mã kiểm tra; sẽ thử lại ở lượt catch-up sau."
         report.update(status=status, attempted=min(5, len(missing)), error_symbols=probe_errors,
                       updated_at=_now().isoformat(timespec="seconds"), message=message)
         _write_report(report)
@@ -213,11 +219,18 @@ def _sync_day(market_data, collector, day: datetime.date, report: dict,
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Bù OHLC các phiên SSI đã hoàn tất.")
+    parser.add_argument(
+        "--allow-weekend", action="store_true",
+        help="Cho phép đồng bộ các phiên đã hoàn tất gần nhất vào cuối tuần/ngày nghỉ; chỉ dùng sau khi spool đã xả.",
+    )
+    args = parser.parse_args()
     now = _now()
     if not _quiet_window(now):
         print("Bỏ qua catch-up trong giờ giao dịch để tránh tranh chấp với collector.", flush=True)
         return 0
-    if now.weekday() >= 5 or now.date().isoformat() in config.MARKET_HOLIDAYS:
+    is_non_trading_day = now.weekday() >= 5 or now.date().isoformat() in config.MARKET_HOLIDAYS
+    if is_non_trading_day and not args.allow_weekend:
         print("Ngày nghỉ theo lịch; không có phiên OHLC cần bù hôm nay.", flush=True)
         return 0
 
@@ -234,7 +247,10 @@ def main() -> int:
             return 3
 
         last_completed = now.date()
-        if now.time() < day_time(8, 30):
+        if is_non_trading_day:
+            while last_completed.weekday() >= 5 or last_completed.isoformat() in config.MARKET_HOLIDAYS:
+                last_completed -= timedelta(days=1)
+        elif now.time() < day_time(8, 30):
             last_completed -= timedelta(days=1)
         targets = _recent_session_dates(last_completed)
         if not targets:
@@ -261,10 +277,10 @@ def main() -> int:
                     continue
                 day_result, complete = _sync_day(market_data, collector, day, report, last_request)
                 result = max(result, day_result)
-                if day_result and report.get("status") == "probe_error":
+                if not complete:
+                    # Keep the report pinned to the newest incomplete session.
+                    # Older-session attempts must not replace its status in the dashboard.
                     break
-                if not complete and report.get("status") == "no_session_data":
-                    continue
         except WorkerAlreadyRunning:
             return 0
         except Exception as exc:

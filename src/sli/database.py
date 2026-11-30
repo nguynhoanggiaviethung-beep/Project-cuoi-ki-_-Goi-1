@@ -60,18 +60,19 @@ def _collector_health_values(state):
     )
 
 
-def start_collector_run(worker_id=None, process_id=None):
+def start_collector_run(worker_id=None, process_id=None, track_trade_session=True):
     now = datetime.now(config.TIMEZONE).isoformat(timespec="seconds")
     with connect() as db:
         cursor = db.execute("INSERT INTO collector_run_details(started_at,status,worker_id,process_id,heartbeat_at) VALUES (?, 'connecting',?,?,?)",
                             (now, worker_id, process_id, now))
-        # Mark coverage only when the collector starts. The API will use the
-        # aggregate for a session only if this timestamp precedes continuous trading.
-        db.execute("""INSERT INTO trade_aggregate_sessions(source,session_date,active_from)
-            VALUES ('ssi',?,?)
-            ON CONFLICT(source,session_date) DO UPDATE SET
-                active_from=MIN(trade_aggregate_sessions.active_from,excluded.active_from)""",
-            (now[:10], now))
+        if track_trade_session:
+            # Mark coverage only when the collector starts. Offline spool replay
+            # must not create a new trading-session aggregate window.
+            db.execute("""INSERT INTO trade_aggregate_sessions(source,session_date,active_from)
+                VALUES ('ssi',?,?)
+                ON CONFLICT(source,session_date) DO UPDATE SET
+                    active_from=MIN(trade_aggregate_sessions.active_from,excluded.active_from)""",
+                (now[:10], now))
         return cursor.lastrowid
 
 
@@ -227,6 +228,121 @@ def recent_collector_runs(limit=20):
     with connect() as db:
         rows = db.execute("SELECT * FROM collector_run_details ORDER BY id DESC LIMIT ?", (max(1, min(limit, 100)),)).fetchall()
     return [dict(row) for row in rows]
+
+
+def recent_datahub_sessions(limit=10, source="ssi"):
+    """Read only the compact session index and precomputed data-hub summaries."""
+    with connect(timeout=5) as db:
+        sessions=db.execute("""SELECT session_date,status,bar_count,symbol_count,expected_symbols,
+            coverage_ratio,ohlc_symbols,ohlc_expected,ohlc_synced_at,closed_at
+            FROM sessions WHERE source=? ORDER BY session_date DESC LIMIT ?""",
+            (source,max(1,min(int(limit),20)))).fetchall()
+        result=[]
+        for session in sessions:
+            day=str(session["session_date"]);row=dict(session)
+            bins=db.execute("""SELECT bin_index,coverage_ratio,bar_count,snapshot_count,expected_cells
+                FROM session_coverage_bins WHERE source=? AND session_date=? ORDER BY bin_index""",(source,day)).fetchall()
+            by_index={int(b["bin_index"]):b for b in bins}
+            row["heat"]=[round(float(by_index[i]["coverage_ratio"])*100) if i in by_index and int(by_index[i]["expected_cells"] or 0)>0 else None for i in range(36)]
+            row["bars_by_bin"]=[int(by_index[i]["bar_count"] or 0) if i in by_index else 0 for i in range(36)]
+            row["snapshots_by_bin"]=[int(by_index[i]["snapshot_count"] or 0) if i in by_index else 0 for i in range(36)]
+            quality=db.execute("""SELECT total_records,valid_records,invalid_records,duplicate_records,
+                reason_counts,ohlc_symbols,ohlc_expected,updated_at FROM session_quality
+                WHERE source=? AND session_date=?""",(source,day)).fetchone()
+            row["quality"]={**dict(quality),"reason_counts":json.loads(quality["reason_counts"] or "{}")} if quality else None
+            result.append(row)
+    return result
+
+
+def datahub_session_quality(session_date, source="ssi", include_runs=True):
+    day=str(session_date).replace("/","-")[:10]
+    with connect(timeout=5) as db:
+        row=db.execute("SELECT * FROM session_quality WHERE source=? AND session_date=?",(source,day)).fetchone()
+    if not row:return None
+    result=dict(row);result["reason_counts"]=json.loads(result.pop("reason_counts") or "{}")
+    if include_runs:
+        result["runs"]=[{key:r.get(key) for key in ("started_at","ended_at","heartbeat_at","status","last_error")}
+                       for r in recent_collector_runs(100) if str(r.get("started_at") or "")[:10]==day][:10]
+    else:
+        result["runs"]=[]
+    return result
+
+
+def build_datahub_session_summary(session_date, source="ssi"):
+    """Summarize one session after hours; dashboard requests only read the result."""
+    day=str(session_date).replace("/","-")[:10]
+    local_day=datetime.fromisoformat(day).date()
+    minutes_by_board={"HOSE":225,"HNX":240,"UPCOM":270}
+    with connect(timeout=15) as db:
+        session=db.execute("SELECT expected_symbols FROM sessions WHERE source=? AND session_date=?",(source,day)).fetchone()
+        if not session:return False
+        expected_by_board={str(r["board"] or "").upper():int(r["n"] or 0) for r in db.execute(
+            "SELECT upper(trim(board)) board,COUNT(*) n FROM securities_catalog WHERE source=? AND lower(stock_type)='stock' GROUP BY upper(trim(board))",(source,)).fetchall()}
+        minute_rows=db.execute("""SELECT substr(b.minute_vn,12,5) minute,
+            COUNT(*) bars,SUM(b.n_snapshots) snapshots,
+            SUM(CASE WHEN upper(trim(c.board))='HOSE' THEN 1 ELSE 0 END) hose,
+            SUM(CASE WHEN upper(trim(c.board))='HNX' THEN 1 ELSE 0 END) hnx,
+            SUM(CASE WHEN upper(trim(c.board))='UPCOM' THEN 1 ELSE 0 END) upcom
+            FROM bars_1m b JOIN securities_catalog c ON c.source=b.source AND c.symbol=b.symbol
+            WHERE b.source=? AND b.session_date=? AND b.coverage_status='ok'
+              AND b.session_phase LIKE 'CONTINUOUS%'
+            GROUP BY substr(b.minute_vn,12,5) ORDER BY minute""",(source,day)).fetchall()
+        observed={str(r["minute"]):dict(r) for r in minute_rows}
+        bins=[];observed_cells=0;expected_cells_total=0
+        for index in range(36):
+            bin_start=9*60+index*10; observed_bin=bars_bin=snapshots_bin=expected_bin=0
+            for minute_total in range(bin_start,bin_start+10):
+                hour,minute=divmod(minute_total,60);label=f"{hour:02d}:{minute:02d}"
+                morning=9*60<=minute_total<11*60+30
+                hose_active=(9*60+15<=minute_total<11*60+30) or (13*60<=minute_total<14*60+30)
+                hnx_active=morning or (13*60<=minute_total<14*60+30)
+                upcom_active=morning or (13*60<=minute_total<15*60)
+                cell=observed.get(label,{})
+                for board,active in (("HOSE",hose_active),("HNX",hnx_active),("UPCOM",upcom_active)):
+                    if not active:continue
+                    expected=expected_by_board.get(board,0);expected_bin+=expected;expected_cells_total+=expected
+                    present=int(cell.get(board.lower(),0) or 0);observed_bin+=present;observed_cells+=present
+                bars_bin+=int(cell.get("bars",0) or 0);snapshots_bin+=int(cell.get("snapshots",0) or 0)
+            ratio=min(1.0,observed_bin/expected_bin) if expected_bin else None
+            bins.append((index,ratio or 0.0,bars_bin,snapshots_bin,expected_bin))
+
+        utc_start=(datetime.combine(local_day,datetime.min.time(),tzinfo=config.TIMEZONE).astimezone(timezone.utc)
+                   .isoformat(timespec="milliseconds").replace("+00:00","Z"))
+        utc_end=(datetime.combine(local_day+timedelta(days=1),datetime.min.time(),tzinfo=config.TIMEZONE).astimezone(timezone.utc)
+                 .isoformat(timespec="milliseconds").replace("+00:00","Z"))
+        grouped=db.execute("""SELECT CASE WHEN validation_status='valid' THEN 'valid' ELSE 'invalid' END kind,
+            CASE WHEN instr(flags,'\"auction_phase\"')>0 OR validation_status='auction_phase' THEN 'auction'
+                 WHEN instr(flags,'\"one_sided_limit\"')>0 THEN 'one_sided_limit'
+                 WHEN instr(flags,'\"crossed_book\"')>0 THEN 'crossed'
+                 WHEN validation_reason='missing_best_quote_or_depth' THEN 'missing_quote'
+                 WHEN instr(flags,'\"off_tick\"')>0 THEN 'off_tick' ELSE 'other' END reason,COUNT(*) n
+            FROM observations WHERE source=? AND received_at_utc>=? AND received_at_utc<? GROUP BY kind,reason""",
+            (source,utc_start,utc_end)).fetchall()
+        totals={"valid":0,"invalid":0};reasons={"auction":0,"one_sided_limit":0,"crossed":0,"missing_quote":0,"off_tick":0,"other":0}
+        for row in grouped:
+            kind=str(row["kind"]);n=int(row["n"] or 0);totals[kind]=totals.get(kind,0)+n
+            if kind=="invalid":reasons[str(row["reason"])]=reasons.get(str(row["reason"]),0)+n
+        duplicates=int(db.execute("SELECT COALESCE(SUM(duplicate_messages),0) FROM collector_run_details WHERE substr(started_at,1,10)=?",(day,)).fetchone()[0] or 0)
+        expected=int(db.execute("SELECT COUNT(*) FROM securities_catalog WHERE source=? AND lower(stock_type)='stock'",(source,)).fetchone()[0] or 0)
+        ohlc=int(db.execute("""SELECT COUNT(DISTINCT h.symbol) FROM historical_prices h JOIN securities_catalog c
+            ON c.source=h.source AND c.symbol=h.symbol WHERE h.source=? AND h.timeframe='1d'
+            AND h.trading_date=? AND lower(c.stock_type)='stock'""",(source,day.replace("-","/"))).fetchone()[0] or 0)
+        updated=datetime.now(config.TIMEZONE).isoformat(timespec="seconds")
+        db.execute("DELETE FROM session_coverage_bins WHERE source=? AND session_date=?",(source,day))
+        db.executemany("INSERT INTO session_coverage_bins(source,session_date,bin_index,coverage_ratio,bar_count,snapshot_count,expected_cells) VALUES(?,?,?,?,?,?,?)",
+            [(source,day,*item) for item in bins])
+        db.execute("""INSERT INTO session_quality(source,session_date,total_records,valid_records,invalid_records,
+            duplicate_records,reason_counts,ohlc_symbols,ohlc_expected,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(source,session_date) DO UPDATE SET total_records=excluded.total_records,
+            valid_records=excluded.valid_records,invalid_records=excluded.invalid_records,
+            duplicate_records=excluded.duplicate_records,reason_counts=excluded.reason_counts,
+            ohlc_symbols=excluded.ohlc_symbols,ohlc_expected=excluded.ohlc_expected,updated_at=excluded.updated_at""",
+            (source,day,totals["valid"]+totals["invalid"],totals["valid"],totals["invalid"],duplicates,
+             json.dumps(reasons,ensure_ascii=False),ohlc,expected,updated))
+        denominator=sum(expected_by_board.get(board,0)*count for board,count in minutes_by_board.items())
+        db.execute("UPDATE sessions SET coverage_ratio=?,ohlc_symbols=?,ohlc_expected=?,ohlc_synced_at=? WHERE source=? AND session_date=?",
+            (observed_cells/denominator if denominator else 0.0,ohlc,expected,updated,source,day))
+    return True
 
 
 def log_ingestion_error(reason, payload=None, symbol=None, source="live"):
@@ -828,6 +944,24 @@ def initialize():
             ohlc_expected INTEGER NOT NULL DEFAULT 0, ohlc_synced_at TEXT,
             PRIMARY KEY(session_date,source)
         );
+        CREATE TABLE IF NOT EXISTS about_stats (
+            id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL,
+            symbols_tracked INTEGER, sessions_collected INTEGER, orderbook_records INTEGER,
+            last_session_coverage_pct REAL, last_session_date TEXT, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS session_coverage_bins (
+            source TEXT NOT NULL, session_date TEXT NOT NULL, bin_index INTEGER NOT NULL,
+            coverage_ratio REAL NOT NULL DEFAULT 0, bar_count INTEGER NOT NULL DEFAULT 0,
+            snapshot_count INTEGER NOT NULL DEFAULT 0, expected_cells INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(source,session_date,bin_index)
+        );
+        CREATE TABLE IF NOT EXISTS session_quality (
+            source TEXT NOT NULL, session_date TEXT NOT NULL, total_records INTEGER NOT NULL DEFAULT 0,
+            valid_records INTEGER NOT NULL DEFAULT 0, invalid_records INTEGER NOT NULL DEFAULT 0,
+            duplicate_records INTEGER NOT NULL DEFAULT 0, reason_counts TEXT NOT NULL DEFAULT '{}',
+            ohlc_symbols INTEGER NOT NULL DEFAULT 0, ohlc_expected INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL, PRIMARY KEY(source,session_date)
+        );
         CREATE TABLE IF NOT EXISTS collector_run_details (
             id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT,
             status TEXT NOT NULL, messages_received INTEGER NOT NULL DEFAULT 0,
@@ -935,6 +1069,26 @@ def initialize():
         db.execute("CREATE INDEX IF NOT EXISTS ix_observations_symbol_received_vn "
                    "ON observations(source,symbol,received_at_vn)")
     # Synthetic demo data is disabled; use SSI data only.
+
+
+def migrate_datahub_summary_schema():
+    """Explicit additive migration for compact session summaries used by the data hub."""
+    with connect(timeout=15) as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS session_coverage_bins (
+            source TEXT NOT NULL, session_date TEXT NOT NULL, bin_index INTEGER NOT NULL,
+            coverage_ratio REAL NOT NULL DEFAULT 0, bar_count INTEGER NOT NULL DEFAULT 0,
+            snapshot_count INTEGER NOT NULL DEFAULT 0, expected_cells INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(source,session_date,bin_index)
+        );
+        CREATE TABLE IF NOT EXISTS session_quality (
+            source TEXT NOT NULL, session_date TEXT NOT NULL, total_records INTEGER NOT NULL DEFAULT 0,
+            valid_records INTEGER NOT NULL DEFAULT 0, invalid_records INTEGER NOT NULL DEFAULT 0,
+            duplicate_records INTEGER NOT NULL DEFAULT 0, reason_counts TEXT NOT NULL DEFAULT '{}',
+            ohlc_symbols INTEGER NOT NULL DEFAULT 0, ohlc_expected INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL, PRIMARY KEY(source,session_date)
+        );
+        """)
 
 
 def _migrate_schema(db):
@@ -1603,6 +1757,47 @@ def count_historical_symbols(source='ssi'):
     return _count_historical_symbols_cached(source, int(datetime.now(config.TIMEZONE).timestamp() // 300))
 
 
+def fetch_about_stats():
+    """Read the precomputed project metrics only; never scan source tables here."""
+    empty = {"symbols_tracked": None, "sessions_collected": None, "orderbook_records": None,
+             "last_session_coverage_pct": None, "last_session_date": None, "updated_at": None}
+    try:
+        with read_only_scope():
+            with connect(timeout=2) as db:
+                row = db.execute("SELECT symbols_tracked,sessions_collected,orderbook_records,"
+                                 "last_session_coverage_pct,last_session_date,updated_at "
+                                 "FROM about_stats WHERE id=1").fetchone()
+        if row is None:
+            return empty
+        return dict(row)
+    except sqlite3.Error:
+        return empty
+
+
+def refresh_about_stats(source="ssi"):
+    """Refresh the small about-page snapshot from indexed/summary tables after close."""
+    now = datetime.now(config.TIMEZONE).isoformat(timespec="seconds")
+    with connect(timeout=30) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS about_stats (id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL, "
+                   "symbols_tracked INTEGER, sessions_collected INTEGER, orderbook_records INTEGER, "
+                   "last_session_coverage_pct REAL, last_session_date TEXT, updated_at TEXT NOT NULL)")
+        symbols = int(db.execute("SELECT COUNT(*) FROM securities_catalog WHERE source=? AND lower(trim(stock_type))='stock'", (source,)).fetchone()[0] or 0)
+        sessions = int(db.execute("SELECT COUNT(*) FROM sessions WHERE source=? AND bar_count>0", (source,)).fetchone()[0] or 0)
+        orderbooks = int(db.execute("SELECT COUNT(*) FROM observations WHERE source=?", (source,)).fetchone()[0] or 0)
+        latest = db.execute("SELECT session_date,coverage_ratio FROM sessions WHERE source=? AND bar_count>0 ORDER BY session_date DESC LIMIT 1", (source,)).fetchone()
+        day = str(latest["session_date"]) if latest else None
+        coverage = round(float(latest["coverage_ratio"] or 0) * 100, 2) if latest else None
+        db.execute("INSERT INTO about_stats(id,source,symbols_tracked,sessions_collected,orderbook_records,"
+                    "last_session_coverage_pct,last_session_date,updated_at) VALUES(1,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET source=excluded.source,symbols_tracked=excluded.symbols_tracked,"
+                    "sessions_collected=excluded.sessions_collected,orderbook_records=excluded.orderbook_records,"
+                    "last_session_coverage_pct=excluded.last_session_coverage_pct,last_session_date=excluded.last_session_date,"
+                    "updated_at=excluded.updated_at",
+                    (source,symbols,sessions,orderbooks,coverage,day,now))
+    return {"symbols_tracked":symbols,"sessions_collected":sessions,"orderbook_records":orderbooks,
+            "last_session_coverage_pct":coverage,"last_session_date":day,"updated_at":now}
+
+
 @lru_cache(maxsize=16)
 def _count_historical_symbols_cached(source, _five_minute_bucket):
     with connect() as db:
@@ -1920,21 +2115,25 @@ def list_stock_symbols(source="ssi"):
 
 
 def fetch_latest_historical_page(search=None, page=1, page_size=50, source="ssi", exclude_date=None):
+    """Return the newest OHLC row per catalog stock using the symbol/date index."""
     page=max(1,int(page)); page_size=max(1,min(int(page_size),200)); offset=(page-1)*page_size
     where=" WHERE c.source=?"; args=[source]
     if search:
         where += " AND (c.symbol LIKE ? OR c.name_vi LIKE ? OR c.name_en LIKE ?)"
         term=f"%{search.strip()}%"; args.extend([term,term,term])
-    history_filter=" AND h.trading_date<>?" if exclude_date else ""
+    latest_filter=" AND candidate.trading_date<>?" if exclude_date else ""
     history_args=([str(exclude_date).replace("-","/")[:10]] if exclude_date else [])
     with connect() as db:
         total=db.execute("SELECT COUNT(*) FROM securities_catalog c"+where,args).fetchone()[0]
-        rows=db.execute("""WITH latest AS (
-            SELECT h.*,ROW_NUMBER() OVER(PARTITION BY h.symbol ORDER BY h.trading_date DESC) AS rn
-            FROM historical_prices h WHERE h.source=? AND h.timeframe='1d'"""+history_filter+"""
-        ) SELECT c.symbol,c.name_vi,c.name_en,c.board,l.trading_date,l.close_price,l.volume,l.fetched_at
-          FROM securities_catalog c LEFT JOIN latest l ON l.symbol=c.symbol AND l.rn=1"""+where+
-          " ORDER BY c.symbol LIMIT ? OFFSET ?",[source,*history_args,*args, page_size,offset]).fetchall()
+        rows=db.execute("""SELECT c.symbol,c.name_vi,c.name_en,c.board,
+              h.trading_date,h.close_price,h.volume,h.fetched_at
+          FROM securities_catalog c
+          LEFT JOIN historical_prices h
+            ON h.source=c.source AND h.symbol=c.symbol AND h.timeframe='1d'
+           AND h.trading_date=(
+              SELECT MAX(candidate.trading_date) FROM historical_prices candidate
+              WHERE candidate.source=c.source AND candidate.symbol=c.symbol AND candidate.timeframe='1d'"""+latest_filter+""")"""+where+
+          " ORDER BY c.symbol LIMIT ? OFFSET ?",[*history_args,*args,page_size,offset]).fetchall()
     return {"total":total,"page":page,"page_size":page_size,"rows":[dict(row) for row in rows]}
 
 
@@ -2469,27 +2668,34 @@ def count_historical_prices(source="ssi"):
 
 
 def fetch_market_leaders(limit=20, source="ssi", as_of=None):
+    """Rank the latest OHLC per catalog stock with indexed symbol/date seeks."""
     limit=max(5,min(int(limit),100))
-    as_of_clause=" AND trading_date<=?" if as_of else ""
-    params=(source,as_of,source,limit) if as_of else (source,source,limit)
+    as_of_clause=" AND candidate.trading_date<=?" if as_of else ""
+    params=(source,as_of,limit) if as_of else (source,limit)
     with connect() as db:
-        rows=db.execute(f"""WITH ranked AS (
-            SELECT symbol,trading_date,close_price,volume,value,
-              ROW_NUMBER() OVER(PARTITION BY symbol ORDER BY trading_date DESC) AS rn
-            FROM historical_prices WHERE source=? AND timeframe='1d' AND close_price IS NOT NULL{as_of_clause}
-        ), paired AS (
-            SELECT symbol,
-              MAX(CASE WHEN rn=1 THEN trading_date END) AS trading_date,
-              MAX(CASE WHEN rn=1 THEN close_price END) AS close_price,
-              MAX(CASE WHEN rn=2 THEN close_price END) AS prior_close,
-              MAX(CASE WHEN rn=1 THEN volume END) AS volume,
-              MAX(CASE WHEN rn=1 THEN value END) AS traded_value
-            FROM ranked WHERE rn<=2 GROUP BY symbol HAVING MAX(CASE WHEN rn=2 THEN close_price END) IS NOT NULL
-        ) SELECT c.symbol,c.name_vi,c.board,p.trading_date,p.close_price,p.prior_close,p.volume,
-            COALESCE(p.traded_value,p.close_price*p.volume) AS traded_value,
-            CASE WHEN p.prior_close>0 THEN (p.close_price-p.prior_close)*100.0/p.prior_close END AS change_pct
-          FROM paired p LEFT JOIN securities_catalog c ON c.source=? AND c.symbol=p.symbol
-          ORDER BY traded_value DESC LIMIT ?""",params).fetchall()
+        rows=db.execute("""WITH latest_rows AS (
+            SELECT c.symbol,c.name_vi,c.board,h.source,h.symbol AS history_symbol,
+              h.trading_date,h.close_price,
+              (SELECT previous.close_price FROM historical_prices previous
+               WHERE previous.source=h.source AND previous.symbol=h.symbol
+                 AND previous.timeframe='1d' AND previous.trading_date<h.trading_date
+                 AND previous.close_price IS NOT NULL
+               ORDER BY previous.trading_date DESC LIMIT 1) AS prior_close,
+              h.volume,h.value
+            FROM securities_catalog c CROSS JOIN historical_prices h
+            WHERE c.source=? AND lower(trim(c.stock_type))='stock'
+              AND h.source=c.source AND h.symbol=c.symbol AND h.timeframe='1d'
+              AND h.close_price IS NOT NULL
+              AND h.trading_date=(
+                SELECT MAX(candidate.trading_date) FROM historical_prices candidate
+                WHERE candidate.source=c.source AND candidate.symbol=c.symbol
+                  AND candidate.timeframe='1d' AND candidate.close_price IS NOT NULL"""+as_of_clause+""")
+        )
+        SELECT symbol,name_vi,board,trading_date,close_price,prior_close,volume,
+          COALESCE(value,close_price*volume) AS traded_value,
+          CASE WHEN prior_close>0 THEN (close_price-prior_close)*100.0/prior_close END AS change_pct
+        FROM latest_rows WHERE prior_close IS NOT NULL
+        ORDER BY traded_value DESC LIMIT ?""",params).fetchall()
     return [dict(row) for row in rows]
 
 

@@ -72,3 +72,22 @@ class CollectorSpool:
             else:
                 row = db.execute("SELECT count(*) FROM pending").fetchone()
             return int(row[0])
+
+    @staticmethod
+    def read_depths(path: Path | None = None) -> dict[str, int] | None:
+        """Read durable queue depths without creating schema or taking a write lock."""
+        spool_path = path or (config.DB_PATH.parent / "ssi-collector-spool.sqlite3")
+        if not spool_path.is_file():
+            return {"quote": 0, "trade": 0, "bar": 0}
+        try:
+            db = sqlite3.connect(spool_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.5)
+            try:
+                db.execute("PRAGMA query_only=ON")
+                rows = db.execute("SELECT kind,COUNT(*) FROM pending GROUP BY kind").fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return None
+        depths = {"quote": 0, "trade": 0, "bar": 0}
+        depths.update({str(kind): int(count or 0) for kind, count in rows if kind in depths})
+        return depths

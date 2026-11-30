@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="960" viewBox="0 0 1480 960" role="img" aria-labelledby="title desc">
+  <title id="title">Luồng dữ liệu và vận hành Stock Liquidity Intelligence</title>
+  <desc id="desc">Sơ đồ phân biệt dữ liệu realtime từ SSI FastConnect, dữ liệu OHLC từ SSI REST, spool bền, các writer, SQLite, logic phân tích, API, giao diện và cơ chế phục hồi ngoài phiên.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f7faf7"/><stop offset="1" stop-color="#e8f2eb"/></linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#078653"/><stop offset="1" stop-color="#005b3a"/></linearGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="140%"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#153c2b" flood-opacity=".10"/></filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#12835a"/></marker>
+    <marker id="arrowAmber" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#b07a00"/></marker>
+    <style>
+      .title{font:700 31px 'Segoe UI',Arial,sans-serif;fill:#123c2c}.sub{font:400 15px 'Segoe UI',Arial,sans-serif;fill:#5c7669}
+      .lane{font:700 13px 'Segoe UI',Arial,sans-serif;fill:#087e52;letter-spacing:1px}
+      .head{font:700 17px 'Segoe UI',Arial,sans-serif;fill:#153e2d}.body{font:400 13px 'Segoe UI',Arial,sans-serif;fill:#526a5e}
+      .small{font:600 12px 'Segoe UI',Arial,sans-serif;fill:#61796e}.white{fill:#fff}.card{fill:#fff;stroke:#d4e4d9;stroke-width:1.5}
+      .line{fill:none;stroke:#12835a;stroke-width:3;marker-end:url(#arrow)}.retry{fill:none;stroke:#b07a00;stroke-width:2.5;stroke-dasharray:8 6;marker-end:url(#arrowAmber)}
+    </style>
+  </defs>
+  <rect width="1480" height="960" rx="26" fill="url(#bg)"/>
+  <text x="44" y="54" class="title">Luồng dữ liệu và vận hành · Stock Liquidity Intelligence</text>
+  <text x="46" y="82" class="sub">Tách luồng streaming, OHLC lịch sử, lưu bền và phân tích để biết dữ liệu đi đâu và khi nào được xem là đã lưu.</text>
+
+  <text x="44" y="126" class="lane">1 · DỮ LIỆU REALTIME VÀ LƯU BỀN</text>
+  <g filter="url(#shadow)">
+    <rect x="38" y="145" width="254" height="178" rx="17" class="card"/>
+    <rect x="334" y="145" width="254" height="178" rx="17" class="card"/>
+    <rect x="630" y="145" width="254" height="178" rx="17" class="card"/>
+    <rect x="926" y="145" width="254" height="178" rx="17" class="card"/>
+    <rect x="1222" y="145" width="220" height="178" rx="17" class="card"/>
+  </g>
+  <rect x="38" y="145" width="254" height="48" rx="17" fill="url(#green)"/><path d="M38 177h254v16H38z" fill="url(#green)"/>
+  <text x="56" y="176" class="head white">SSI FastConnect</text>
+  <text x="56" y="223" class="body">WebSocket theo sự kiện</text><text x="56" y="249" class="small">Quote · sổ lệnh · TradeMessage</text>
+  <text x="56" y="281" class="small">Chỉ có dữ liệu khi SSI gửi bản tin</text>
+
+  <text x="352" y="176" class="head">SSI collector</text>
+  <text x="352" y="223" class="body">Kết nối và đăng ký kênh</text><text x="352" y="249" class="small">Chuẩn hóa · kiểm tra · chống trùng</text>
+  <text x="352" y="281" class="small">Reconnect · retry · thống kê nhận</text>
+
+  <text x="648" y="176" class="head">Spool SQLite bền</text>
+  <text x="648" y="223" class="body">Giữ quote, trade, bar chờ ghi</text><text x="648" y="249" class="small">Backlog vẫn còn nếu DB chính bận</text>
+  <text x="648" y="281" class="small">Không xác nhận trước khi ghi thành công</text>
+
+  <text x="944" y="176" class="head">Writer theo loại dữ liệu</text>
+  <text x="944" y="223" class="body">Ghi theo lô vào DB chính</text><text x="944" y="249" class="small">Quote/trade trước, bar sau</text>
+  <text x="944" y="281" class="small">Lỗi ghi → giữ trong spool để thử lại</text>
+
+  <text x="1240" y="176" class="head">SQLite cục bộ</text>
+  <text x="1240" y="223" class="body">Dữ liệu chuẩn hóa</text><text x="1240" y="249" class="small">observations · trades</text>
+  <text x="1240" y="273" class="small">bars · lịch sử · cảnh báo</text>
+  <text x="1240" y="297" class="small">và kho dữ liệu theo ngày</text>
+
+  <path d="M292 234H326" class="line"/><path d="M588 234H622" class="line"/><path d="M884 234H918" class="line"/><path d="M1180 234H1214" class="line"/>
+  <path d="M1053 326V350H757V326" class="retry"/>
+  <text x="790" y="369" class="small">Ghi lỗi hoặc DB bận: batch còn trong spool, worker thử lại</text>
+
+  <text x="44" y="414" class="lane">2 · OHLC LỊCH SỬ VÀ PHÂN TÍCH TÀI CHÍNH</text>
+  <g filter="url(#shadow)">
+    <rect x="38" y="434" width="254" height="166" rx="17" class="card"/>
+    <rect x="334" y="434" width="254" height="166" rx="17" class="card"/>
+    <rect x="630" y="434" width="254" height="166" rx="17" class="card"/>
+    <rect x="926" y="434" width="254" height="166" rx="17" class="card"/>
+    <rect x="1222" y="434" width="220" height="166" rx="17" class="card"/>
+  </g>
+  <text x="56" y="468" class="head">SSI Market Data REST</text>
+  <text x="56" y="510" class="body">OHLC ngày và khối lượng</text><text x="56" y="536" class="small">Không có time-and-sales lịch sử</text>
+  <text x="352" y="468" class="head">Worker OHLC</text>
+  <text x="352" y="510" class="body">Đồng bộ sau phiên / catch-up</text><text x="352" y="536" class="small">Tuần tự · retry · tiến độ theo mã</text>
+  <text x="648" y="468" class="head">Kho historical_prices</text>
+  <text x="648" y="510" class="body">Lưu ngày giao dịch và giá trị</text><text x="648" y="536" class="small">Dashboard chỉ đọc dữ liệu đã lưu</text>
+  <text x="944" y="468" class="head">Logic tài chính</text>
+  <text x="944" y="510" class="body">Spread · độ sâu · mất cân bằng</text><text x="944" y="536" class="small">Baseline · xếp hạng · cảnh báo</text><text x="944" y="562" class="small">Mô phỏng đi bộ sổ lệnh snapshot</text>
+  <text x="1240" y="468" class="head">API và giao diện</text>
+  <text x="1240" y="510" class="body">FastAPI → Streamlit</text><text x="1240" y="536" class="small">Biểu đồ · bảng · giải thích</text><text x="1240" y="562" class="small">Có trạng thái thiếu / cũ / lỗi</text>
+  <path d="M292 516H326" class="line"/><path d="M588 516H622" class="line"/><path d="M884 516H918" class="line"/><path d="M1180 516H1214" class="line"/>
+  <path d="M1332 323V620H1053V608" class="line"/>
+  <text x="1134" y="616" class="small">Quote/trade/bar đã ghi</text>
+
+  <text x="44" y="655" class="lane">3 · PHỤC HỒI NGOÀI PHIÊN VÀ GIÁ TRỊ CHO NGƯỜI DÙNG</text>
+  <g filter="url(#shadow)">
+    <rect x="38" y="676" width="430" height="190" rx="18" fill="#fff8e6" stroke="#e4c66c" stroke-width="1.5"/>
+    <rect x="510" y="676" width="430" height="190" rx="18" class="card"/>
+    <rect x="982" y="676" width="460" height="190" rx="18" class="card"/>
+  </g>
+  <text x="62" y="713" class="head">Ngoài giờ giao dịch</text>
+  <text x="62" y="749" class="body">Nếu có backlog: worker riêng phát lại spool</text>
+  <text x="62" y="775" class="small">Quote/trade trước → bar sau · không kết nối SSI</text>
+  <text x="62" y="801" class="small">Có khóa chống writer trùng; lỗi thì giữ dữ liệu</text>
+  <text x="62" y="837" class="small">Hoàn tất chỉ khi quote, trade và bar đều bằng 0</text>
+
+  <text x="534" y="713" class="head">Người vận hành kiểm chứng</text>
+  <text x="534" y="749" class="body">/api/status · /api/quality</text>
+  <text x="534" y="775" class="small">Mốc nhận / ghi · hàng đợi từng loại</text>
+  <text x="534" y="801" class="small">/api/collector/runs · nhật ký worker</text>
+  <text x="534" y="837" class="small">Không gọi trạng thái connected là đã lưu xong</text>
+
+  <text x="1006" y="713" class="head">Nhà đầu tư tự nghiên cứu</text>
+  <text x="1006" y="749" class="body">So sánh thanh khoản giữa mã và thời gian</text>
+  <text x="1006" y="775" class="small">Xem điều kiện dữ liệu và giới hạn phân tích</text>
+  <text x="1006" y="801" class="small">Ước tính chi phí trên snapshot đang hiển thị</text>
+  <text x="1006" y="837" class="small">Không gửi lệnh · không khuyến nghị · không bảo đảm khớp</text>
+  <path d="M468 770H502" class="line"/><path d="M940 770H974" class="line"/>
+
+  <text x="44" y="916" class="small">Luồng dữ liệu thiếu sẽ được thể hiện là thiếu; OHLC không thay thế lịch sử quote, sổ lệnh hay giao dịch WebSocket.</text>
+</svg>

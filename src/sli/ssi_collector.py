@@ -68,9 +68,9 @@ def _enable_automatic_data_reauthentication(auth):
 class SsiCollector:
     BOARDS = (Board.HOSE, Board.HNX, Board.UPCOM)
 
-    def __init__(self, runtime, worker_id=None):
+    def __init__(self, runtime, worker_id=None, process_bars=True):
         self.runtime=runtime; self._stop=threading.Event(); self._thread=None
-        self.worker_id=worker_id
+        self.worker_id=worker_id; self._process_bars=bool(process_bars)
         self._stream=None; self._lock=threading.Lock(); self._writer=None
         queue_limit=max(1000,int(os.getenv("SSI_QUEUE_MAX_ITEMS","20000")))
         self._history_thread=None; self._pending_quotes=queue.Queue(maxsize=queue_limit)
@@ -452,7 +452,8 @@ class SsiCollector:
 
     def _write_loop(self):
         while (not self._stop.is_set() or not self._pending_quotes.empty() or not self._pending_trades.empty()
-               or self._spool_depth["quote"]>0 or self._spool_depth["trade"]>0 or self._spool_depth["bar"]>0):
+               or self._spool_depth["quote"]>0 or self._spool_depth["trade"]>0
+               or (self._process_bars and self._spool_depth["bar"]>0)):
             failed_batch=False
             self._pending_signal.wait(timeout=.25)
             batch=[]
@@ -560,7 +561,7 @@ class SsiCollector:
                     time.sleep(1)
                     failed_batch=True
                     self.runtime.update(trade_persistence_status="failed",last_error=f"SQLite trade batch: {str(exc)[:180]}")
-            bar_spool_rows=self._next_spooled("bar",100)
+            bar_spool_rows=self._next_spooled("bar",100) if self._process_bars else []
             if bar_spool_rows:
                 bar_ids=[row[0] for row in bar_spool_rows]
                 bar_jobs=[]

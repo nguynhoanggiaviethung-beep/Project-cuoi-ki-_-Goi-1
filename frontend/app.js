@@ -26,7 +26,16 @@ window.MarketClock = (() => {
   const visibilityChanged=()=>{if(document.hidden)clearTimeout(timer);else refreshStatus();};
   return {update,subscribe,get,visibilityChanged};
 })();
-const viStatus = (value) => ({connected:"Đã kết nối (connected)",connecting:"Đang kết nối (connecting)",reconnecting:"Đang kết nối lại (reconnecting)",disconnected:"Đã ngắt kết nối (disconnected)",error:"Có lỗi (error)",stopped:"Đã dừng (stopped)",demo:"Mô phỏng (DEMO)",live:"Trực tiếp (LIVE)",valid:"Hợp lệ (valid)",invalid:"Không hợp lệ (invalid)",full:"Đủ khối lượng (full)",partial:"Khớp một phần (partial)",resolved:"Đã xử lý (resolved)",active:"Đang có hiệu lực (active)",warning:"Cảnh báo (warning)",medium:"Trung bình (medium)",high:"Cao (high)",low:"Thấp (low)"}[String(value ?? "").toLowerCase()] || value || "—");
+const viStatus = (value) => ({
+  connected:"Đã kết nối",connecting:"Đang kết nối",reconnecting:"Đang kết nối lại",disconnected:"Đã ngắt kết nối",
+  error:"Có lỗi",stopped:"Đã dừng",demo:"Mô phỏng",live:"Trực tiếp",valid:"Hợp lệ",invalid:"Không hợp lệ",
+  full:"Đủ khối lượng",partial:"Khớp một phần",resolved:"Đã xử lý",active:"Đang có hiệu lực",warning:"Cảnh báo",
+  medium:"Trung bình",high:"Cao",low:"Thấp",saved:"Đã lưu",saved_invalid_only:"Chỉ lưu bản ghi không hợp lệ",
+  duplicate_only:"Chỉ có bản ghi trùng",retrying:"Đang thử lại",writing:"Đang ghi",failed:"Thất bại",
+  confirmed:"Đã xác nhận",unconfirmed:"Chưa xác nhận",subscribing:"Đang đăng ký kênh",queued:"Đang chờ ghi",
+  collecting:"Đang thu thập",running:"Đang chạy",heartbeat_delayed:"Nhịp kiểm tra chậm",heartbeat_lost:"Mất nhịp kiểm tra",
+  stale:"Dữ liệu quá hạn",idle:"Đang nghỉ",pending:"Đang chờ",complete:"Hoàn tất",incomplete:"Chưa hoàn tất"
+}[String(value ?? "").toLowerCase()] || value || "—");
 const viAlert = (value) => ({spread_widening:"Chênh lệch giá mua – bán nới rộng (spread widening)",depth_drop:"Độ sâu sổ lệnh suy giảm (depth drop)",combined_liquidity_stress:"Căng thẳng thanh khoản kết hợp (combined liquidity stress)",strong_queue_imbalance:"Mất cân bằng khối lượng chờ mạnh (strong queue imbalance)",stale_data:"Dữ liệu quá hạn (stale data)"}[value] || value || "—");
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -84,6 +93,13 @@ function fmtDateTime(value) {
   const time = date.toLocaleTimeString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   return `${window.formatVnDate(value)} ${time}`;
 }
+function fmtVnTimestamp(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return escapeHtml(value);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}:${parts.second} +07:00`;
+}
 window.formatVnDate = function formatVnDate(value) {
   if (!value) return "—";
   const raw = String(value).trim();
@@ -120,12 +136,21 @@ window.attachChartTooltip = attachChartTooltip;
 function setRoute(route) {
   const legacyAlertsRoute = route === "alerts";
   if (legacyAlertsRoute) route = "detail";
-  if (route === "project") route = "intro";
+  if (["project", "intro", "guide"].includes(route)) route = "about";
+  const routeHash = legacyAlertsRoute ? "alerts" : route;
+  const anchorAbout = route === "about" && state.route !== "about" && location.hash.slice(1).startsWith("about-section-");
+  const nextHash = anchorAbout ? location.hash.slice(1) : route === "methodology" ? "tab=flow" : routeHash;
+  if (nextHash && location.hash !== `#${nextHash}`) history.replaceState(null, "", location.pathname + location.search + `#${nextHash}`);
   window.dispatchEvent(new CustomEvent("sli-route-start", { detail: { route } }));
   state.route = route;
   window.sliRoute = route;
   $$(".view").forEach((view) => view.classList.toggle("hidden", view.id !== "view-" + route));
-  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.route === route));
+  $$(".nav-item").forEach((button) => {
+    const active = button.dataset.route === (legacyAlertsRoute ? "alerts" : route);
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
   if (legacyAlertsRoute) document.querySelector("#detail-tab-history")?.click();
   let pageLoad = Promise.resolve();
   try {
@@ -134,12 +159,28 @@ function setRoute(route) {
     if (route === "detail") pageLoad = Promise.resolve((window.loadDetail || loadDetail)());
     if (route === "rankings") pageLoad = Promise.resolve((window.loadRankings || loadRankings)());
     if (route === "methodology") pageLoad = Promise.resolve((window.loadMethodology || loadMethodology)());
+    if (route === "about") pageLoad = Promise.resolve(window.loadAbout?.());
   } catch (error) { pageLoad = Promise.reject(error); }
   window.dispatchEvent(new CustomEvent("sli-route-loading", { detail: { route, promise: pageLoad } }));
   window.scrollTo({ top: 0, behavior: "smooth" });
   return pageLoad;
 }
 window.setRoute = setRoute;
+function routeFromHash() {
+  const hash = location.hash.slice(1).toLowerCase();
+  if (hash.startsWith("tab=")) return "methodology";
+  if (["about", "project", "intro", "guide"].includes(hash) || hash.startsWith("about-section-")) return "about";
+  if (["overview", "watchlist", "detail", "rankings", "alerts", "methodology"].includes(hash)) return hash;
+  return null;
+}
+window.addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#tab=")) return;
+  const route = routeFromHash();
+  if (route === "about" && ["#guide", "#intro", "#project"].includes(location.hash.toLowerCase())) {
+    history.replaceState(null, "", `${location.pathname}${location.search}#about`);
+  }
+  if (route && route !== state.route) setRoute(route);
+});
 function enterApp(route = "overview") {
   localStorage.setItem("sli-onboarding-done", "1");
   $("#onboarding").classList.add("hidden");
@@ -274,13 +315,15 @@ function table(headers, rows, emptyText = "Chưa có dữ liệu.") {
     '</tr></thead><tbody>' + rows.map((row) => '<tr>' + row.map((cell) => '<td>' + cell + '</td>').join("") + '</tr>').join("") +
     '</tbody></table></div>';
 }
-function statusCell(label, value) {
-  return '<div class="status-cell"><small>' + escapeHtml(label) + '</small><strong>' + escapeHtml(value ?? "—") + '</strong></div>';
+function statusCell(label, value, tone = "") {
+  const toneAttr = tone ? ' data-tone="' + escapeHtml(tone) + '"' : "";
+  return '<div class="status-cell"' + toneAttr + '><small>' + escapeHtml(label) + '</small><strong>' + escapeHtml(value ?? "—") + '</strong></div>';
 }
 async function refreshStatus() {
   try {
     const data = await api("/api/status");
     state.status = data;
+    window.sliDatahubUpdateStatus?.(data);
     clearTimeout(connectionStatusTimer);
     window.MarketClock.update(data.meta||data);
     state.source = data.source;
@@ -294,9 +337,11 @@ async function refreshStatus() {
     const outsideSession = data.feed_state === "outside_session";
     const workerActive = data.worker_process_alive === true || ["running", "heartbeat_delayed"].includes(data.worker_status);
     const failedFeed = ["error", "disconnected", "persistence_error", "persistence_stale", "degraded"].includes(data.feed_state) || ["error", "disconnected"].includes(data.connection_status);
-    $("#connection-label").textContent = verifiedLive ? "Đang nhận và lưu realtime" : outsideSession ? "Ngoài phiên · xem dữ liệu đã lưu" : workerActive ? "Đang kết nối · chưa xác nhận dữ liệu mới" : failedFeed ? "Mất kết nối hoặc chưa lưu được dữ liệu" : "Chưa xác minh dữ liệu realtime";
-    $("#connection-dot").className = "status-dot " + (verifiedLive ? "connected" : outsideSession ? "idle" : failedFeed ? "error" : "pending");
-    $("#last-update").textContent = fmtDateTime(data.data_as_of || data.meta?.data_as_of || data.last_data_at);
+    const collection = data.collection_state;
+    const collectionTone = {success:"connected",warning:"pending",danger:"error",neutral:"idle"}[collection?.tone];
+    $("#connection-label").textContent = collection?.label || (verifiedLive ? "Đang nhận và lưu realtime" : outsideSession ? "Ngoài phiên · xem dữ liệu đã lưu" : workerActive ? "Đang kết nối · chưa xác nhận dữ liệu mới" : failedFeed ? "Mất kết nối hoặc chưa lưu được dữ liệu" : "Chưa xác minh dữ liệu realtime");
+    $("#connection-dot").className = "status-dot " + (collectionTone || (verifiedLive ? "connected" : outsideSession ? "idle" : failedFeed ? "error" : "pending"));
+    $("#last-update").textContent = fmtVnTimestamp(collection?.updated_at || data.data_as_of || data.meta?.data_as_of || data.last_data_at);
     const notice = $("#global-notice");
     const feedWarning = ["disconnected", "error", "delayed", "stale", "awaiting_persistence", "persistence_error", "persistence_stale", "degraded", "subscription_partial", "subscription_unverified"].includes(data.feed_state);
     notice.className = "notice " + (live && feedWarning ? "notice-error" : live && (liveReady || data.feed_state === "outside_session") ? "notice-live" : "notice-demo");
@@ -341,36 +386,38 @@ async function refreshStatus() {
   }
 }
 function renderCollectorStatus(data) {
-  const workerState = ({running:"Tiến trình đang chạy",heartbeat_delayed:"Tiến trình còn chạy · heartbeat database trễ",heartbeat_lost:"Mất nhịp cập nhật",stopped:"Đã dừng",
-    abandoned:"Bị dừng đột ngột",failed:"Dừng do lỗi",connecting:"Đang khởi tạo"}[data.worker_status]) ||
-    (data.worker_status ? "Không hoạt động" : "Chưa có tiến trình hoạt động");
-  const heartbeatAge = data.worker_heartbeat_age_seconds == null ? "—" : fmt(data.worker_heartbeat_age_seconds, 0) + " giây trước";
+  const collection = data.collection_state || {};
+  const tone = collection.tone || "neutral";
+  const stateMessage = `${collection.label || "Chưa xác định trạng thái"} · ${collection.message || feedStateText(data)}`;
+  const ratesVisible = ["RUNNING", "DELAYED"].includes(collection.state) && collection.worker_active;
+  const rate = key => ratesVisible ? fmt(data[key], 1) : "—";
   const items = [
     ["Nguồn dữ liệu", "SSI FastConnect"],
-    ["Tiến trình thu thập", workerState],
-    ["Tình trạng dữ liệu", feedStateText(data)],
+    ["Trạng thái bộ thu thập", stateMessage, tone],
+    ["Cập nhật trạng thái lúc", fmtVnTimestamp(collection.updated_at)],
+    ["Bản ghi sổ lệnh cuối nhận được lúc", fmtVnTimestamp(collection.last_received_at)],
+    ["Bản ghi sổ lệnh cuối đã lưu lúc", fmtVnTimestamp(collection.last_persisted_at)],
     ["Trạng thái kết nối", viStatus(data.connection_status)],
-    ["Xác nhận kênh quote / sàn", (data.subscription_status || "chưa xác nhận") + " · " + ((data.subscribed_boards || []).join(", ") || "chưa có danh sách")],
-    ["SSI xác nhận đăng ký", fmt(data.subscription_ack_count, 0) + (data.subscription_error ? " · " + data.subscription_error : "")],
-    ["Ghi quote / snapshot vào DB", (data.quote_persistence_status || "chưa xác nhận") + " · hàng đợi " + fmt(data.queue_depth, 0) + " · rớt " + fmt(data.queue_dropped, 0)],
-    ["Spool đang chờ / dung lượng", fmt(data.queue_depth, 0) + " quote · " + fmt(data.trade_queue_depth, 0) + " trade · " + fmt((data.spool_size_bytes || 0) / 1048576, 1) + " MB"],
-    ["Tốc độ nhận / ghi quote", fmt(data.quote_received_per_second, 1) + " / " + fmt(data.quote_persisted_per_second, 1) + " dòng/giây"],
-    ["Tốc độ nhận / ghi trade", fmt(data.trade_received_per_second, 1) + " / " + fmt(data.trade_persisted_per_second, 1) + " dòng/giây"],
-    ["Độ trễ p95 spool / ghi quote / ghi trade", fmt(data.spool_write_latency_ms_p95, 1) + " / " + fmt(data.quote_db_write_latency_ms_p95, 1) + " / " + fmt(data.trade_db_write_latency_ms_p95, 1) + " ms"],
-    ["Trade: xác nhận / ghi DB", (data.trade_subscription_status || "chưa xác nhận") + " / " + (data.trade_persistence_status || "chưa xác nhận")],
-    ["Đối soát cuối phiên", data.drain_status === "complete" ? "Đã xả hết hàng đợi và spool quote / trade / bar" : data.drain_status === "incomplete" ? "Chưa hoàn tất · còn dữ liệu cần xả hoặc kiểm tra" : "Collector đang chạy · chỉ xác nhận hoàn tất sau khi dừng và đối soát"],
-    ["Realtime đã xác minh", data.realtime_verified === true ? "Có · kênh + message + DB" : "Chưa · " + (data.feed_state || "chưa rõ")],
-    ["Nhịp hoạt động (heartbeat)", fmtTime(data.worker_heartbeat_at) + (heartbeatAge !== "—" ? " · " + heartbeatAge : "")],
+    ["Kênh bản ghi sổ lệnh đã xác nhận", (data.subscribed_boards || []).join(", ") || "Chưa xác nhận"],
+    ["Số kênh SSI đã xác nhận", fmt(data.subscription_ack_count, 0) + (data.subscription_error ? " · " + data.subscription_error : "")],
+    ["Ghi bản ghi sổ lệnh vào cơ sở dữ liệu", viStatus(data.quote_persistence_status) + " · chờ ghi " + fmt(data.queue_depth, 0) + " · rớt " + fmt(data.queue_dropped, 0)],
+    ["Hàng đợi chờ ghi", fmt(data.queue_depth, 0) + " bản ghi sổ lệnh · " + fmt(data.trade_queue_depth, 0) + " giao dịch"],
+    ["Dung lượng tệp hàng đợi lưu bền SQLite và WAL", data.spool_size_bytes == null ? "—" : fmt(data.spool_size_bytes / 1048576, 1) + " MiB"],
+    ["Tốc độ nhận / ghi sổ lệnh", rate("quote_received_per_second") + " / " + rate("quote_persisted_per_second") + " bản ghi/giây"],
+    ["Tốc độ nhận / ghi giao dịch", rate("trade_received_per_second") + " / " + rate("trade_persisted_per_second") + " giao dịch/giây"],
+    ["Độ trễ p95 hàng đợi / ghi sổ lệnh / giao dịch", ratesVisible ? fmt(data.spool_write_latency_ms_p95, 1) + " / " + fmt(data.quote_db_write_latency_ms_p95, 1) + " / " + fmt(data.trade_db_write_latency_ms_p95, 1) + " ms" : "—"],
+    ["Giao dịch: xác nhận / ghi cơ sở dữ liệu", viStatus(data.trade_subscription_status) + " / " + viStatus(data.trade_persistence_status)],
+    ["Đối soát cuối phiên", data.drain_status === "complete" ? "Đã xác nhận xả hết hàng đợi và dữ liệu lưu tạm" : data.drain_status === "incomplete" ? "Chưa hoàn tất · còn dữ liệu cần xả hoặc kiểm tra" : "Đang thu thập · chỉ xác nhận hoàn tất sau khi dừng và đối soát"],
+    ["Dữ liệu trực tiếp đã xác minh", data.realtime_verified === true ? "Đã xác nhận kênh, bản tin và lưu cơ sở dữ liệu" : "Chưa xác nhận · " + (collection.label || "chưa rõ")],
+    ["Nhịp hoạt động gần nhất", fmtVnTimestamp(data.worker_heartbeat_at)],
     ["Mã lượt thu thập", data.collector_run_id ?? "—"],
-    ["Thông điệp nhận được (message)", fmt(data.messages_received, 0)],
-    ["Ảnh chụp dữ liệu hợp lệ (snapshot)", fmt(data.rows_valid, 0)],
-    ["Lỗi / trùng", fmt(data.rows_invalid, 0) + " / " + fmt(data.duplicate_messages, 0)],
-    ["Kết nối lại (reconnect)", fmt(data.reconnect_count, 0)],
-    ["Báo giá SSI nhận gần nhất", fmtTime(data.last_quote_received_at)],
-    ["Snapshot lưu gần nhất / độ trễ", fmtTime(data.last_persisted_at) + " / " + fmt(data.persistence_lag_seconds, 0) + " giây"],
-    ["Lỗi phiên gần nhất", data.last_error ? "Tiến trình gặp lỗi; hãy kiểm tra nhật ký kết nối" : "Không ghi nhận lỗi"]
+    ["Bản ghi SSI đã nhận", fmt(data.messages_received, 0)],
+    ["Ảnh chụp dữ liệu hợp lệ đã lưu", fmt(data.rows_valid, 0)],
+    ["Lỗi / bản ghi trùng", fmt(data.rows_invalid, 0) + " / " + fmt(data.duplicate_messages, 0)],
+    ["Số lần kết nối lại", fmt(data.reconnect_count, 0)],
+    ["Lỗi lượt thu thập gần nhất", data.last_error ? "Có lỗi được ghi nhận; cần kiểm tra nhật ký" : "Không ghi nhận lỗi"]
   ];
-  $("#collector-status").innerHTML = items.map((item) => statusCell(item[0], item[1])).join("");
+  $("#collector-status").innerHTML = items.map((item) => statusCell(item[0], item[1], item[2])).join("");
 }
 async function loadSymbols() {
   const data = await api("/api/symbols");
@@ -620,9 +667,10 @@ document.addEventListener("click", event => {
 // until all deferred scripts have initialized so the legacy loader cannot
 // finish later and overwrite the SSI-specific charts with empty placeholders.
 window.setTimeout(() => {
-  const needsTour=localStorage.getItem("sli-product-tour-done")!=="1";
+  const deepLinkRoute=routeFromHash();
+  const needsTour=!deepLinkRoute && localStorage.getItem("sli-product-tour-done")!=="1";
   window.productTourPending=needsTour;
-  const initialLoad=enterApp("overview");
+  const initialLoad=enterApp(deepLinkRoute || "overview");
   if(needsTour){
     let started=false;
     const begin=()=>{if(started)return;started=true;window.setTimeout(()=>window.startProductTour?.(),650);};

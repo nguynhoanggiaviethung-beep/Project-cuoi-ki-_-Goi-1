@@ -15,8 +15,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from src.sli import config, ops_status
 
-START_AT = dt.time(8, 55)
-STOP_AT = dt.time(15, 5)
+START_AT = config.COLLECTOR_START_AT
+STOP_AT = config.COLLECTOR_STOP_AT
 WORKER = ROOT / "scripts" / "ssi_worker.py"
 OHLC_WORKER = ROOT / "scripts" / "daily_ohlc_worker.py"
 LOG_DIR = ROOT / "logs"
