@@ -2541,3 +2541,12 @@ body:has(#view-methodology:not(.hidden)) .page-shell { height: calc(100dvh - 154
   outline:3px solid #a7f3d0!important;
   outline-offset:2px!important;
 }
+
+/* High contrast for stock search suggestions in the dark detail view. */
+#view-detail .symbol-suggestions{background:#0b281d!important;border-color:rgba(255,255,255,.2)!important;box-shadow:0 16px 36px rgba(0,0,0,.48)!important}
+#view-detail .symbol-suggestion{background:transparent!important;color:#f3fff7!important}
+#view-detail .symbol-suggestion strong{color:#6ee7b7!important}
+#view-detail .symbol-suggestion span{color:#e2f5eb!important}
+#view-detail .symbol-suggestion:hover,#view-detail .symbol-suggestion:focus{background:#14543d!important;color:#fff!important;outline:2px solid #34d399!important;outline-offset:-2px}
+#view-detail .symbol-suggestion-empty{color:#d1fae5!important}
+#view-detail .symbol-suggestions{scrollbar-color:#34d399 #0a2118}
