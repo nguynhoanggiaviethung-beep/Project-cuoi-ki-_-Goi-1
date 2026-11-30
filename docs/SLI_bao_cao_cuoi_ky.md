@@ -138,7 +138,7 @@ Luồng dữ liệu hiện thực hóa chuỗi SSI API → thu thập → chuẩ
 Tại ngày chốt, kho có bar 1 phút trên 15 ngày giao dịch khác nhau (04/11–25/11/2026). OHLC lưu từ 2010 đến 23/11/2026 trên hợp nhất 1.585 ngày giao dịch; độ phủ mã trong từng ngày không đầy đủ. Kiểm tra hồi cứu ngưỡng thanh khoản có 19 ngày đánh giá đạt điều kiện độ phủ tối thiểu, trong đó 1/19 ngày vượt ngưỡng P95 xây từ 20 phiên trước (5,3%). Đây là kiểm tra hợp lý sơ bộ về tần suất đuôi, không phải kiểm định dự báo hay hiệu quả đầu tư.
 
 
-Bộ test tự động gần nhất: 69 test đạt, 4 cảnh báo framework, thời gian 10,03 giây. Test xác nhận các quy tắc tính và hành vi mã nguồn, không chứng minh xếp hạng/cảnh báo tạo lợi nhuận hoặc mô phỏng khớp đúng thị trường thực. Hai điểm phải công khai trước khi nộp: đề bài gọi nguồn là NEO API trong khi SLI đang dùng SSI; và dữ liệu có độ phủ lịch sử chưa đồng đều, chưa đủ 120 phiên cho baseline dài hạn.
+Bộ test tự động gần nhất được ghi nhận trước thay đổi baseline: 69 test đạt, 4 cảnh báo framework, thời gian 10,03 giây. Con số này không phải kết quả kiểm thử cho cấu hình hiện hành. Test xác nhận quy tắc tính và hành vi mã nguồn, không chứng minh xếp hạng/cảnh báo tạo lợi nhuận hoặc mô phỏng khớp đúng thị trường thực. Cấu hình hiện hành dùng baseline tối đa 10 phiên nhưng chưa có đánh giá precision/recall ngoài mẫu; dữ liệu có độ phủ lịch sử không đồng đều. Hai điểm phải công khai trước khi nộp: đề bài gọi nguồn là NEO API trong khi SLI đang dùng SSI; và cần xác nhận độ phủ đủ cho baseline mới theo từng mã/pha.
 
 
 ## 2. Vấn đề và nhu cầu người dùng
@@ -281,7 +281,7 @@ Các mã được sàng lọc theo số bar/quote hợp lệ trong cửa sổ. X
 ### 5.4 Baseline và ngưỡng
 
 
-Baseline theo mã/sàn/pha so sánh với các phiên trước và loại phiên hiện tại. Quantile dùng nội suy tuyến tính Type 7 (Hyndman–Fan [3]). Mã áp dụng phân vị cho spread/độ sâu, turnover và cờ imbalance có điều kiện nhiều bar cùng cooldown. P95/P90 dễ diễn giải nhưng chưa được tối ưu thực nghiệm; một số phép so sánh yêu cầu 120 phiên, trong khi DB mới có 15 ngày bar. Vì vậy baseline dài hạn chưa được xác nhận đầy đủ.
+Baseline theo mã/sàn/pha so sánh với các phiên trước và loại phiên hiện tại. Cấu hình hiện hành dùng tối đa 10 phiên hoàn tất gần nhất, yêu cầu đủ 10 phiên riêng biệt và tối thiểu 120 bar hợp lệ; ngưỡng 120 bar là số quan sát, không phải số phiên. Quantile dùng nội suy tuyến tính Type 7 (Hyndman–Fan [3]). Mã áp dụng phân vị cho spread/độ sâu, turnover và cờ imbalance có điều kiện nhiều bar cùng cooldown. P95/P90 và cửa sổ 10 phiên là quy ước vận hành, chưa được tối ưu hay xác nhận hiệu quả ngoài mẫu; dữ liệu vẫn có độ phủ không đồng đều theo mã/phiên.
 
 
 |Quy tắc đang có trong mã|Ý nghĩa vận hành|Tình trạng kiểm chứng|
@@ -291,7 +291,7 @@ Baseline theo mã/sàn/pha so sánh với các phiên trước và loại phiên
 
 |Giá trị giao dịch vượt P95 của các phiên trước trong cửa sổ 20 phiên.|Sàng lọc phiên có turnover cao bất thường tương đối với chính lịch sử gần.|Replay 19 phiên đạt coverage cho tần suất vượt ngưỡng; chưa đánh giá chất lượng tín hiệu.|
 
-|Queue imbalance cực trị theo P90 baseline, 3 bar liên tiếp và cooldown 15 phút.|Giảm cảnh báo đơn lẻ/noisy; không diễn giải như dự báo biến động giá.|Chưa đủ 120 phiên và chưa có đánh giá precision/recall ngoài mẫu.|
+|Queue imbalance cực trị theo P90 baseline 10 phiên, 3 bar liên tiếp và cooldown 15 phút.|Giảm cảnh báo đơn lẻ/noisy; không diễn giải như dự báo biến động giá.|Cấu hình 10 phiên chưa có đánh giá precision/recall ngoài mẫu; cần kiểm chứng theo mã và độ phủ.|
 
 
 Bảng 3. Ngưỡng là quy ước sàng lọc có thể giải thích; chưa kết luận là tối ưu.
@@ -416,7 +416,7 @@ Quy trình: cài dependencies theo README/requirements.lock; điền credential 
 ## 8. Hạn chế và sử dụng có trách nhiệm
 
 - Nguồn và điều kiện môn học: mã dùng SSI thay cho NEO API ghi trong yêu cầu được cung cấp. Cần được giảng viên chấp thuận bằng văn bản hoặc thay nguồn; nếu không, tiêu chí nguồn có rủi ro chưa đạt.
-- Độ phủ và lịch sử: 15 ngày bar là ít hơn đáng kể so với baseline 120 phiên. OHLC nhiều năm nhưng chỉ 445 mã có dòng ngày 23/11/2026 trong tổng 1.521 mã; không diễn giải thiếu dòng là giá không đổi hay mã không giao dịch nếu chưa có cờ nguồn chứng minh.
+- Độ phủ và lịch sử: baseline đã rút về tối đa 10 phiên để tăng khả năng có mẫu, nhưng vẫn cần đủ 10 phiên và 120 bar hợp lệ cho từng mã/pha; dữ liệu 15 ngày bar tại thời điểm đối soát có độ phủ không đồng đều. OHLC nhiều năm nhưng chỉ 445 mã có dòng ngày 23/11/2026 trong tổng 1.521 mã; không diễn giải thiếu dòng là giá không đổi hay mã không giao dịch nếu chưa có cờ nguồn chứng minh.
 - Tính real-time: WebSocket là đẩy sự kiện, nhưng connected không đồng nghĩa dữ liệu vừa ghi DB. Người dùng cần đối chiếu timestamp nhận, timestamp lưu và trạng thái writer; khi không đủ mới, biểu đồ phải được hiểu là dữ liệu lưu gần nhất.
 - Độ sâu và mô phỏng: chỉ dùng lượng hiển thị tối đa ba mức tại snapshot; không phải cam kết khớp, không bao gồm phí, lệnh ẩn, vị trí hàng đợi hoặc tác động giá.
 - Ngưỡng/cảnh báo: phân vị và các hệ số là quy ước sàng lọc cần kiểm định ngoài mẫu; không chứng minh biến động bất thường sẽ tiếp diễn.
@@ -428,7 +428,7 @@ Cách sử dụng an toàn: xem mọi kết quả như thông tin nghiên cứu;
 ## 9. Hướng phát triển
 
 - Xin xác nhận nguồn SSI thay NEO; nếu không được duyệt, lập kế hoạch thay adapter nguồn mà giữ schema và tầng phân tích.
-- Tích lũy tối thiểu 120 phiên có độ phủ kiểm soát; xây báo cáo per-session/per-exchange/per-symbol coverage trước khi bật baseline dài hạn.
+- Tiếp tục tích lũy lịch sử có độ phủ kiểm soát; xây báo cáo per-session/per-exchange/per-symbol coverage và kiểm định độ nhạy của baseline 10 phiên trước khi dùng cho kết luận dài hạn.
 - Ghi bộ đếm đầy đủ cho nhận, hợp lệ, không hợp lệ, gộp, trùng, spool, retry, đã ghi và rớt; thiết lập đối soát cuối phiên và cảnh báo trễ writer.
 - Thiết kế kiểm định ngoài mẫu cho cảnh báo: định nghĩa trước mục tiêu, thời hạn phản ứng, benchmark, precision/recall và chi phí cảnh báo; giữ ngưỡng thí điểm cho đến khi có kết quả.
 - Tạo bản dữ liệu demo SSI đã loại credential/định danh nhạy cảm, kịch bản phát lại xác định, cùng báo cáo checksum để người chấm chạy lại.
@@ -440,7 +440,7 @@ Cách sử dụng an toàn: xem mọi kết quả như thông tin nghiên cứu;
 SLI đã triển khai được một sản phẩm quan sát thanh khoản có chuỗi xử lý dữ liệu, lưu trữ, công thức vi cấu trúc, xếp hạng/cảnh báo/mô phỏng và giao diện giải thích. Sản phẩm sử dụng nhiều trường kinh tế có quan hệ trực tiếp tới chi phí giao dịch và trạng thái sổ lệnh, đồng thời thể hiện nguồn, thời gian và cờ dữ liệu.
 
 
-Bằng chứng định lượng trong báo cáo vẫn chốt ngày 25/11/2026: bộ test được ghi nhận khi đó là 69 test đạt, dữ liệu chưa xác nhận độ phủ đồng đều, hiệu quả tài chính ngoài mẫu, baseline 120 phiên hay tính tương đương với NEO API. Phần giao diện được cập nhật mô tả theo mã nguồn ngày 30/11/2026 nhưng chưa được diễn giải thành kết quả kiểm thử mới. Trước khi nộp cần xử lý yêu cầu nguồn NEO/SSI, bổ sung ảnh/demo thật và cung cấp bản dữ liệu tái lập an toàn.
+Bằng chứng định lượng trong báo cáo vẫn chốt ngày 25/11/2026: bộ test được ghi nhận khi đó là 69 test đạt. Dữ liệu chưa xác nhận độ phủ đồng đều, hiệu quả tài chính ngoài mẫu, độ phù hợp của baseline 10 phiên hiện hành hay tính tương đương với NEO API. Cấu hình 10 phiên là thay đổi vận hành so với cấu hình cũ, không được coi là kết quả kiểm định mới. Phần giao diện được cập nhật mô tả theo mã nguồn ngày 30/11/2026 nhưng chưa được diễn giải thành kết quả kiểm thử mới. Trước khi nộp cần xử lý yêu cầu nguồn NEO/SSI, bổ sung ảnh/demo thật và cung cấp bản dữ liệu tái lập an toàn.
 
 
 ## Tài liệu tham khảo

@@ -71,38 +71,39 @@ def _build_with_bars(bars):
         return detail_service.build_detail("FPT","ssi",as_of,window_sessions=1)
 
 
-def _baseline_sessions(count,phase,extra_first=0):
+def _baseline_sessions(count,phase,bars_per_session=12,extra_first=0):
     days=[(date(2026,11,6)-timedelta(days=offset)).isoformat() for offset in range(count,0,-1)]
-    return [(day,phase,1+(extra_first if index==0 else 0)) for index,day in enumerate(days)]
+    return [(day,phase,bars_per_session+(extra_first if index==0 else 0)) for index,day in enumerate(days)]
 
 
-def test_baseline_uses_same_phase_when_120_prior_sessions_and_bars_exist():
-    bars=_bars_for_baseline(_baseline_sessions(120,"CLOSE"))
+def test_baseline_uses_same_phase_when_10_prior_sessions_and_120_bars_exist():
+    bars=_bars_for_baseline(_baseline_sessions(10,"CLOSE"))
     result=_build_with_bars(bars)
     assert result["baseline_eligible"] is True
     assert result["baseline_mode"]=="same_phase"
-    assert result["baseline_sessions_have"]==120
+    assert result["baseline_sessions_have"]==10
     assert result["baseline_bars_have"]==120
-    assert result["baseline_sessions_need"]==120
+    assert result["baseline_sessions_need"]==10
     assert result["baseline_bars_need"]==120
 
 
 def test_baseline_pools_phases_for_the_same_symbol_when_current_phase_is_sparse():
-    bars=_bars_for_baseline(_baseline_sessions(120,"MID"))
+    bars=_bars_for_baseline(_baseline_sessions(10,"MID"))
     result=_build_with_bars(bars)
     assert result["baseline_eligible"] is True
     assert result["baseline_mode"]=="pooled"
-    assert result["baseline_sessions_have"]==120
+    assert result["baseline_sessions_have"]==10
     assert result["baseline_bars_have"]==120
 
 
-def test_baseline_needs_120_prior_sessions_and_does_not_look_ahead():
+def test_baseline_needs_10_prior_sessions_and_does_not_look_ahead():
     # Extra current-session bars cannot replace one missing completed session.
-    bars=_bars_for_baseline(_baseline_sessions(119,"CLOSE",extra_first=1),current_extra=100)
+    # 9 prior sessions still fail even when they supply 120 valid bars.
+    bars=_bars_for_baseline(_baseline_sessions(9,"CLOSE",extra_first=12),current_extra=100)
     result=_build_with_bars(bars)
     assert result["baseline_eligible"] is False
     assert result["baseline_mode"]=="insufficient"
-    assert result["baseline_sessions_have"]==119
+    assert result["baseline_sessions_have"]==9
     assert result["baseline_bars_have"]==120
 
 

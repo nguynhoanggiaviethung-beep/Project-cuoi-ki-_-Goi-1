@@ -10,11 +10,11 @@ from src.sli.investor_service import _market_level, _own_baseline_state, _select
 
 
 def test_own_baseline_state_uses_only_active_ssi_alerts_and_valid_own_baseline():
-    baseline={"eligible":True,"has_snapshot":True,"baseline_mode":"same_phase","sessions_have":120,"bars_have":120}
+    baseline={"eligible":True,"has_snapshot":True,"baseline_mode":"same_phase","sessions_have":10,"bars_have":120}
     assert _own_baseline_state(set(),baseline)["state"]=="normal"
     assert _own_baseline_state({"spread_widening"},baseline)["state"]=="caution"
     assert _own_baseline_state({"combined_liquidity_stress"},baseline)["state"]=="stress"
-    assert _own_baseline_state(set(),{**baseline,"eligible":False,"sessions_have":119,"bars_have":120})["state"]=="insufficient"
+    assert _own_baseline_state(set(),{**baseline,"eligible":False,"sessions_have":9,"bars_have":120})["state"]=="insufficient"
     assert _own_baseline_state(set(),baseline,quote_stale=True,in_session=True)["state"]=="quote_stale"
     assert _own_baseline_state(set(),{**baseline,"has_snapshot":False})["state"]=="insufficient"
 

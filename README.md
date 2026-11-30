@@ -241,7 +241,7 @@ Schema INV-C `portfolio_positions` được tạo bằng migration bổ sung khi
 
 ### Quy tắc baseline và cơ sở ngưỡng
 
-Nhãn thuận lợi/căng thẳng dùng phân vị lịch sử riêng theo mã và cùng pha trong ngày: P25/P75 mô tả hai tứ phân vị thuận lợi; P90/P10 đánh dấu hai đuôi 10% căng thẳng. Chỉ tính khi có ít nhất 120 phiên hoàn tất và tối thiểu 120 bar hợp lệ; nếu cùng pha chưa đủ mẫu, hệ thống gộp các pha hợp lệ của chính mã đó nhưng vẫn yêu cầu đủ 120 phiên. Dưới ngưỡng này, giao diện báo thiếu baseline và không gán nhãn. Phân vị mẫu dùng nội suy Type 7 (Hyndman–Fan); các mức phần trăm là quy ước sàng lọc nội bộ, không phải ngưỡng bắt buộc của HOSE/HNX/UPCoM hay ngưỡng tối ưu sinh lợi.
+Nhãn thuận lợi/căng thẳng dùng phân vị lịch sử riêng theo mã và cùng pha trong ngày: P25/P75 mô tả hai tứ phân vị thuận lợi; P90/P10 đánh dấu hai đuôi 10% căng thẳng. Baseline hiện dùng tối đa 10 phiên hoàn tất gần nhất, cần đủ 10 phiên riêng biệt và tối thiểu 120 bar hợp lệ; nếu cùng pha chưa đủ bar, hệ thống gộp các pha hợp lệ của chính mã đó. Dưới một trong hai ngưỡng này, giao diện báo thiếu baseline và không gán nhãn. Cửa sổ 10 phiên là lựa chọn vận hành để tăng khả năng có mẫu, không đồng nghĩa đã được kiểm chứng thống kê hay tối ưu sinh lợi. Phân vị mẫu dùng nội suy Type 7 (Hyndman–Fan); các mức phần trăm là quy ước sàng lọc nội bộ, không phải ngưỡng bắt buộc của HOSE/HNX/UPCoM.
 
 Cảnh báo mất cân bằng sổ lệnh dùng P90 của trị tuyệt đối queue imbalance trong baseline đủ điều kiện của cùng mã/sàn/pha; không dùng ngưỡng tuyệt đối 0,60 chung cho mọi mã. Cảnh báo cần ba bar hợp lệ liên tiếp để bỏ dao động đơn lẻ; thời gian chờ 15 phút chỉ hạn chế lặp thông báo, không phải ngưỡng dự báo.
 

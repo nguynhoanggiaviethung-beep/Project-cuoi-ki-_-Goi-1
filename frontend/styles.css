@@ -958,8 +958,6 @@ body.liquidity-map-modal-open{overflow:hidden}
 #view-overview .filter-error{display:block;color:#b42318;font-size:13px;line-height:1.4;font-weight:650}
 #view-overview .filter-error[hidden]{display:none}
 #view-overview #overview-history-controls :focus-visible,#view-overview .overview-custom-range-popover :focus-visible{outline:3px solid #128b58;outline-offset:2px}
-#view-overview .overview-local-symbol{display:flex;align-items:center;gap:6px;flex:0 0 auto;color:#315743;font-size:11px;font-weight:750}
-#view-overview .overview-local-symbol select{height:32px;max-width:130px;padding:4px 7px;border:1px solid #c3d9c9;border-radius:7px;background:#fff;color:#173d2b;font-size:12px}
 #view-overview .chart-window-control{display:flex;align-items:center;gap:5px;color:#315743;font-size:11px;font-weight:700}
 #view-overview .chart-window-control select{height:32px;max-width:150px;padding:4px 7px;border:1px solid #c3d9c9;border-radius:7px;background:#fff;color:#173d2b;font-size:12px}
 #view-overview .overview-filter-scope{display:inline-flex;align-items:center;min-height:26px;padding:3px 8px;border-radius:999px;background:#e6f2e9;color:#254d37;font-size:10px;font-weight:700;white-space:nowrap}
@@ -1738,8 +1736,8 @@ td,.watchlist-table td,.ranking-table td,.position-risk-table td{background:tran
 #view-overview>.kpi-grid .kpi-card small,#view-overview>.kpi-grid .kpi-card span{color:#c4d9cc!important}
 #view-overview #overview-data-context{background:rgba(255,255,255,.07)!important;border-color:rgba(255,255,255,.16)!important;color:#d5e9dd!important}
 #view-overview #overview-history-controls{background:#0d2a20!important;border-color:rgba(255,255,255,.18)!important;color:#e7f6eb!important}
-#view-overview #overview-history-controls label,#view-overview #overview-history-controls .overview-local-symbol,#view-overview #overview-history-controls .chart-window-control{color:#d5e9dd!important}
-#view-overview #overview-history-controls select,#view-overview #overview-history-controls input,#view-overview .overview-local-symbol select,#view-overview .chart-window-control select{background:#0a2118!important;border-color:rgba(255,255,255,.2)!important;color:#f3fff7!important;color-scheme:dark}
+#view-overview #overview-history-controls label,#view-overview #overview-history-controls .chart-window-control{color:#d5e9dd!important}
+#view-overview #overview-history-controls select,#view-overview #overview-history-controls input,#view-overview .chart-window-control select{background:#0a2118!important;border-color:rgba(255,255,255,.2)!important;color:#f3fff7!important;color-scheme:dark}
 #view-overview .overview-range-buttons button,#view-overview .overview-custom-range-chip,#view-overview .overview-filter-info,#view-overview .overview-custom-range-popover,#view-overview .overview-custom-range-heading button,#view-overview .overview-chart-tabs [role=tab]{background:#102a20!important;border-color:rgba(255,255,255,.2)!important;color:#e7f6eb!important}
 #view-overview .overview-range-buttons button.active,#view-overview .overview-chart-tabs [role=tab][aria-selected=true]{background:#087c58!important;border-color:#34d399!important;color:#fff!important}
 #view-overview .overview-custom-range-heading strong,#view-overview .overview-custom-range-fields label{color:#f3fff7!important}
@@ -2483,3 +2481,9 @@ body:has(#view-methodology:not(.hidden)) .page-shell { height: calc(100dvh - 154
   background:#fbbf24!important;
   color:#422006!important;
 }
+
+/* Keep the light OHLC KPI cards readable over the shared white-text dashboard theme. */
+#view-overview .market-turnover-panel .turnover-kpis article { color:#244b36!important; }
+#view-overview .market-turnover-panel .turnover-kpis span { color:#344f40!important; }
+#view-overview .market-turnover-panel .turnover-kpis strong { color:#075f39!important; }
+#view-overview .market-turnover-panel .turnover-kpis small { color:#486252!important; }

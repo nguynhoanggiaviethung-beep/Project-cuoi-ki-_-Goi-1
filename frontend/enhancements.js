@@ -148,17 +148,13 @@
     const overviewHeading=document.querySelector('#view-overview > .page-heading');
     const overviewFilters=document.querySelector('#view-overview .filter-bar');
     if(overviewFilters){
-      const symbolSelect=overviewFilters.querySelector('#overview-symbol');
+      const symbolSelect=document.querySelector('#overview-symbol');
       const windowSelect=overviewFilters.querySelector('#overview-limit');
       if(windowSelect&&!document.querySelector('#overview-limit-state')){
         const state=document.createElement('div');state.id='overview-limit-state';state.hidden=true;
         document.querySelector('#view-overview')?.appendChild(state);state.appendChild(windowSelect);
       }
-      const spreadPanel=document.querySelector('#spread-chart')?.closest('.panel');
-      const spreadActions=spreadPanel?.querySelector('.chart-header-actions')||spreadPanel?.querySelector('.panel-heading');
-      if(symbolSelect&&spreadActions&&!document.querySelector('.overview-local-symbol')){
-        const label=document.createElement('label');label.className='overview-local-symbol';label.innerHTML='<span>Mã</span>';label.appendChild(symbolSelect);spreadActions.prepend(label);
-      }
+      if(symbolSelect)symbolSelect.value='__all__';
       overviewFilters.remove();
     }
     if(overviewHeading&&!document.querySelector('#overview-history-controls')){
@@ -640,7 +636,7 @@
     if(!symbolsCache||Date.now()-symbolsFetchedAt>300000){symbolsCache=await call('/api/symbols');symbolsFetchedAt=Date.now();}
     const d=symbolsCache;state.symbols=d.symbols||[];securitiesDirectory=d.securities||state.symbols.map(symbol=>({symbol,name_vi:'',board:''}));
     const overview=document.querySelector('#overview-symbol');
-    if(overview){const old=overview.value,requested=new URLSearchParams(location.search).get('symbol'),preferred=(requested||old||'').toUpperCase(),selected=state.symbols.includes(preferred)?preferred:'__all__';overview.innerHTML=`<option value="__all__">Tất cả mã</option>${selected==='__all__'?'':`<option value="${esc(selected)}">${esc(selected)}</option>`}`;overview.value=selected;overviewSymbolOptionsReady=false;}
+    if(overview){overview.innerHTML='<option value="__all__">Tất cả mã</option>';overview.value='__all__';overviewSymbolOptionsReady=false;}
     const detail=document.querySelector('#detail-symbol');
     if(detail){const old=detail.value,requested=new URLSearchParams(location.search).get('symbol'),remembered=localStorage.getItem('sli-detail-symbol'),preferred=[requested,remembered,d.detail_default,old].find(x=>x&&state.symbols.includes(x.toUpperCase())),selected=(preferred||state.symbols[0]||'').toUpperCase();setDetailSelectValue(selected);}
     const search=document.querySelector('#detail-symbol-search');if(search&&detail){if(!detailSearchDirty&&document.activeElement!==search)search.value=detail.value;updateDetailCompanyName();}
@@ -754,10 +750,13 @@
   async function historicalPriceChart(chosen, limit) {
     const summary=document.querySelector('#historical-price-summary');if(!summary)return;
     try {
-      if(chosen!=='__all__'){
-        const params=new URLSearchParams({limit:String(limit),symbol:chosen}),range=overviewDateParams();if(range.from)params.set('from_date',range.from);if(range.to)params.set('to_date',range.to);
-        const data=await call(`/api/price-history?${params}`),rows=(data.series_by_symbol||{})[chosen]||[];
-        summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Ngày</b><b>Giá đóng cửa</b><b>Khối lượng</b>${rows.map(r=>`<span>${esc(chosen)}</span><span>${esc(formatVnDate(r.trading_date))}</span><strong>${num(r.close_price,0)} đ</strong><span>${num(r.volume,0)}</span>`).join('')}</div>`:'<div class="empty-state">SSI chưa trả về giá lịch sử cho mã này.</div>';
+      const searchTerm=historySearch.trim(),exactSearchSymbol=searchTerm?state.symbols.find(item=>item.toUpperCase()===searchTerm.toUpperCase()):null;
+      // This panel now owns its search field. A stale/hidden dashboard symbol
+      // must not accidentally switch an empty search into single-symbol mode.
+      if(exactSearchSymbol){
+        const symbol=exactSearchSymbol,params=new URLSearchParams({limit:String(limit),symbol}),range=overviewDateParams();if(range.from)params.set('from_date',range.from);if(range.to)params.set('to_date',range.to);
+        const data=await call(`/api/price-history?${params}`),rows=(data.series_by_symbol||{})[symbol]||[];
+        summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Ngày</b><b>Giá đóng cửa</b><b>Khối lượng</b>${rows.map(r=>`<span>${esc(symbol)}</span><span>${esc(formatVnDate(r.trading_date))}</span><strong>${num(r.close_price,0)} đ</strong><span>${num(r.volume,0)}</span>`).join('')}</div>`:`<div class="empty-state">Chưa có OHLC ngày đã lưu cho ${esc(symbol)}. Xóa nội dung tìm kiếm để xem danh sách mã và phiên SSI hiện có.</div>`;
       }else{
         const data=await call(`/api/price-history?page=${historyPage}&page_size=50&search=${encodeURIComponent(historySearch)}`);historyTotal=data.total||0;
         const rows=data.rows||[];summary.innerHTML=rows.length?`<div class="historical-price-table"><b>Mã</b><b>Doanh nghiệp / sàn</b><b>Ngày · giá đóng cửa</b><b>Khối lượng</b>${rows.map(r=>`<span><button type="button" class="history-symbol-link" data-history-symbol="${esc(r.symbol)}">${esc(r.symbol)}</button></span><span>${esc(r.name_vi||'—')} · ${esc(r.board||'—')}</span><strong>${r.close_price==null?'<i class="history-missing">SSI không trả OHLC lịch sử</i>':`${esc(formatVnDate(r.trading_date))} · ${num(r.close_price,0)} đ`}${r.fetched_at?`<small class="history-updated-at">SSI ghi ${esc(String(r.fetched_at).replace('T',' ').slice(0,16))}</small>`:''}</strong><span>${r.volume==null?'—':num(r.volume,0)}</span>`).join('')}</div>`:'<div class="empty-state">Không có mã phù hợp trong catalog SSI.</div>';

@@ -39,6 +39,6 @@ LIMITATIONS = [
     "Ảnh chụp dữ liệu tĩnh có thể thay đổi hoặc bị hủy trước khi khớp.",
     "Chênh lệch theo báo giá khác chênh lệch hiệu quả tính từ giao dịch đã khớp.",
     "Bước giá và quy định từng sàn ảnh hưởng mức spread quan sát được.",
-    "Lịch sử hiện có ngắn hơn cửa sổ 120 phiên; nhiều cảnh báo/baseline chưa đủ mẫu.",
+    "Baseline dùng cửa sổ 10 phiên; mã thiếu độ phủ hoặc 120 bar hợp lệ sẽ chưa đủ mẫu.",
     "Công cụ phục vụ nghiên cứu và quan sát, không phải khuyến nghị hay cam kết giao dịch.",
 ]

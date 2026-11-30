@@ -31,13 +31,13 @@ FAVORABLE_SPREAD_PERCENTILE = 25.0
 STRESS_SPREAD_PERCENTILE = 90.0
 FAVORABLE_DEPTH_PERCENTILE = 75.0
 STRESS_DEPTH_PERCENTILE = 10.0
-# Percentile baseline qualification: require 120 distinct completed sessions and
+# Percentile baseline qualification: require 10 distinct completed sessions and
 # at least 120 valid bars. Prefer the same intraday phase; pool the symbol's
 # phases when that phase is sparse. This is a screening convention, not a rule.
-MIN_BASELINE_SESSIONS = 120
+MIN_BASELINE_SESSIONS = 10
 BASELINE_MIN_BARS = 120
-# Historical lookback cap; matches the qualification horizon.
-BASELINE_SESSIONS = 120
+# Use a rolling lookback of 10 completed sessions; bar-count qualification stays separate.
+BASELINE_SESSIONS = 10
 BASELINE_MIN_OBSERVATIONS = BASELINE_MIN_BARS
 PEER_MIN_SIZE = 20
 MIN_BAR_SNAPSHOTS = int(os.getenv("MIN_BAR_SNAPSHOTS", "1"))
