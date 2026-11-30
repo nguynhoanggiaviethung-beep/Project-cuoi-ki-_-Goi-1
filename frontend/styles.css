@@ -1154,6 +1154,14 @@ body.liquidity-map-modal-open{overflow:hidden}
 .detail-alert-severity.severity-low{background:#e8f3ec;color:#487157}
 .detail-alert-severity.severity-medium{background:#fff4dc;color:#8b6415}
 .detail-alert-severity.severity-high{background:#fde9e7;color:#a43d36}
+.detail-alert-history{margin-top:18px;padding-top:14px;border-top:1px solid #e1ebe3}
+.detail-alert-history h3{display:flex;align-items:center;gap:9px;margin:0 0 5px;color:#17452e;font-size:14px}
+.detail-alert-history h3 span{padding:3px 8px;border:1px solid #dcebe0;border-radius:999px;background:#f2f8f3;color:#557262;font-size:10px;font-weight:750}
+.detail-alert-history>p{margin:0 0 10px;color:#687e70;font-size:11px;line-height:1.5}
+.detail-alert-history-empty{padding:14px;border:1px dashed #cfe2d4;border-radius:10px;background:#f7fbf8;color:#61786a;font-size:12px;text-align:center}
+.detail-alert-record-status{display:inline-flex;align-items:center;padding:4px 8px;border:1px solid #dcebe0;border-radius:999px;background:#f2f8f3;color:#557262;font-size:10px;font-weight:800;white-space:nowrap}
+.detail-alert-record-status.is-resolved{background:#eff4f1;color:#83958a}
+.detail-alert-record-status.is-recorded{background:#eaf5f0;color:#25664c}
 #detail-pane-history>.detail-history{overflow:hidden}
 #detail-pane-history>.detail-history>summary{min-height:62px;padding:0 2px;color:#173e2b}
 #detail-pane-history>.detail-history>summary b{font-size:16px}
@@ -1685,6 +1693,12 @@ td,.watchlist-table td,.ranking-table td,.position-risk-table td{background:tran
 .watch-condition.own-state.normal,.watch-compare-line.own-state.normal{color:#6ee7b7}
 .watch-condition.own-state.caution,.watch-compare-line.own-state.caution{color:#fde68a}
 .watch-condition.own-state.stress,.watch-compare-line.own-state.stress{color:#fca5a5}
+#view-watchlist .watch-compare-line.own-state{padding:4px 8px!important;border:1px solid transparent!important;border-left-width:3px!important;border-radius:6px!important;font-weight:850!important}
+#view-watchlist .watch-compare-line.own-state.normal{color:#6ee7b7!important;background:rgba(52,211,153,.14)!important;border-color:rgba(52,211,153,.45)!important}
+#view-watchlist .watch-compare-line.own-state.caution{color:#fcd34d!important;background:rgba(245,158,11,.16)!important;border-color:rgba(245,158,11,.58)!important}
+#view-watchlist .watch-compare-line.own-state.stress{color:#fca5a5!important;background:rgba(248,113,113,.16)!important;border-color:rgba(248,113,113,.58)!important}
+#view-watchlist .watch-compare-line.own-state.quote_stale{color:#fdba74!important;background:rgba(249,115,22,.16)!important;border-color:rgba(249,115,22,.55)!important}
+#view-watchlist .watch-compare-line.own-state.insufficient{color:#dbeafe!important;background:rgba(96,165,250,.12)!important;border-color:rgba(96,165,250,.4)!important}
 .watch-baseline-progress{background:rgba(255,255,255,.12)}
 .watch-baseline-progress i{background:#34d399}
 .watch-spark path{stroke:#34d399}
@@ -1829,6 +1843,12 @@ td,.watchlist-table td,.ranking-table td,.position-risk-table td{background:tran
 #view-detail #detail-pane-history .detail-alert-table-wrap tbody tr:nth-child(even) td{background:#0d3022!important}
 #view-detail #detail-pane-history .detail-alert-table-wrap tbody tr:hover td{background:#124532!important}
 #view-detail #detail-pane-history .detail-alert-kind,#view-detail #detail-pane-history #detail-history-summary,#view-detail #detail-pane-history .detail-alert-empty,#view-detail #detail-pane-history .detail-alert-context{background:#102a20!important;border-color:rgba(255,255,255,.18)!important;color:#fff!important}
+#view-detail #detail-pane-history .detail-alert-history{border-top-color:rgba(255,255,255,.16)!important}
+#view-detail #detail-pane-history .detail-alert-history h3,#view-detail #detail-pane-history .detail-alert-history>p{color:#f3fff7!important}
+#view-detail #detail-pane-history .detail-alert-history h3 span,#view-detail #detail-pane-history .detail-alert-history-empty{background:#102a20!important;border-color:rgba(255,255,255,.18)!important;color:#e7f6eb!important}
+#view-detail #detail-pane-history .detail-alert-record-status{background:#102a20!important;border-color:rgba(255,255,255,.2)!important;color:#e7f6eb!important}
+#view-detail #detail-pane-history .detail-alert-record-status.is-resolved{background:#25362e!important;color:#d5e9dd!important}
+#view-detail #detail-pane-history .detail-alert-record-status.is-recorded{background:#124532!important;color:#a7f3d0!important}
 #view-detail #detail-pane-history .detail-alert-severity.severity-low{background:#124532!important;color:#a7f3d0!important}
 #view-detail #detail-pane-history .detail-alert-severity.severity-medium{background:#493914!important;color:#fde68a!important}
 #view-detail #detail-pane-history .detail-alert-severity.severity-high{background:#4a211f!important;color:#fecaca!important}
@@ -2487,3 +2507,37 @@ body:has(#view-methodology:not(.hidden)) .page-shell { height: calc(100dvh - 154
 #view-overview .market-turnover-panel .turnover-kpis span { color:#344f40!important; }
 #view-overview .market-turnover-panel .turnover-kpis strong { color:#075f39!important; }
 #view-overview .market-turnover-panel .turnover-kpis small { color:#486252!important; }
+
+/* Keep the OHLC metric switch readable on the dark dashboard. */
+#view-overview .market-turnover-panel .turnover-metric-switch {
+  padding:4px!important;
+  border:1px solid rgba(255,255,255,.24)!important;
+  border-radius:12px!important;
+  background:#102a20!important;
+}
+#view-overview .market-turnover-panel .turnover-metric-switch button {
+  min-height:38px;
+  padding:8px 14px!important;
+  border:1px solid transparent!important;
+  border-radius:9px!important;
+  background:transparent!important;
+  color:#e8f5ee!important;
+  font-weight:800!important;
+  opacity:1!important;
+  text-shadow:none!important;
+}
+#view-overview .market-turnover-panel .turnover-metric-switch button:hover {
+  background:#174431!important;
+  border-color:rgba(110,231,183,.48)!important;
+  color:#fff!important;
+}
+#view-overview .market-turnover-panel .turnover-metric-switch button.active {
+  background:#087c58!important;
+  border-color:#34d399!important;
+  color:#fff!important;
+  box-shadow:0 2px 8px rgba(0,0,0,.24)!important;
+}
+#view-overview .market-turnover-panel .turnover-metric-switch button:focus-visible {
+  outline:3px solid #a7f3d0!important;
+  outline-offset:2px!important;
+}

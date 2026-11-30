@@ -135,8 +135,7 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
     # Avoid reading unrelated symbols' alert rows once per watchlist row.
     history_limit = 25 if watchlist_mode else 1000
     history_load = _independent(lambda: database.fetch_historical_prices(ticker, limit=history_limit, source="ssi"))
-    alert_load = _independent(lambda: [item for item in database.fetch_alerts(source, limit=500, symbol=ticker)
-                                      if item.get("status") == "active"])
+    alert_load = _independent(lambda: database.fetch_alerts(source, limit=500, symbol=ticker))
     latest_bar_load = _independent(lambda: database.fetch_bars(source, symbol=ticker, limit=1))
     alert_state_load = _independent(lambda: database.fetch_alert_evaluation_state(source, ticker))
     bar_start=f"{from_date}T00:00:00" if from_date else None
@@ -161,7 +160,10 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
     if from_date:
         baseline_sessions=set([day for day in sessions if day<from_date][:config.BASELINE_SESSIONS])
     else:
-        baseline_sessions = set(sessions[max(1, min(int(window_sessions), 20)):][:config.BASELINE_SESSIONS])
+        # The chart window is only a display choice. Build the current-session
+        # baseline from the 10 most recent prior SSI sessions, regardless of
+        # whether the chart shows 5, 10, or 20 sessions.
+        baseline_sessions = set(sessions[1:1 + config.BASELINE_SESSIONS])
     baseline_candidates = [bar for bar in bars if str(bar.get("session_date")) in baseline_sessions
                            and bar.get("coverage_status") == "ok"
                            and (not market or bar.get("market") == market)
@@ -196,7 +198,8 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
     spread_percentile = percentile_rank(spread_values,spread)
     depth = (latest or {}).get("total_depth_value")
     depth_percentile = percentile_rank(depth_values,depth)
-    active_alerts = alert_load["data"] or []
+    stored_alerts = alert_load["data"] or []
+    active_alerts = [item for item in stored_alerts if item.get("status") == "active"]
     latest_price = price_rows[-1] if price_rows else None
     prior_price = price_rows[-2] if len(price_rows) > 1 else None
     latest_bar = (latest_bar_load["data"] or [None])[-1]
@@ -211,6 +214,9 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
     latest_bar_session = (latest_bar or {}).get("session_date")
     session_alerts = [item for item in active_alerts
                       if latest_bar_session and str(item.get("triggered_at") or "")[:10] == latest_bar_session]
+    current_alert_ids = ({item.get("id") for item in session_alerts}
+                         if not alert_data_lagging else set())
+    alert_history = [item for item in stored_alerts if item.get("id") not in current_alert_ids][:20]
     alert_fallback_reason = ("live_quote_stale" if live_quote_stale else "no_orderbook_bar" if not latest_bar
                              else "not_evaluated" if evaluated_at is None else "evaluation_lag"
                              if alert_data_lagging else None)
@@ -303,6 +309,7 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
         "spread_baseline_p90": percentile(spread_values, .90) if baseline_eligible else None,
     })
     result["widgets"]["alerts"] = _independent(lambda: [] if alert_data_lagging else session_alerts)
+    result["widgets"]["alerts_history"] = _independent(lambda: alert_history)
     result["alert_context"] = alert_context
     result["widgets"]["history"] = _independent(lambda: {
         "rows": price_rows, "latest": latest_price, "prior": prior_price,
@@ -319,6 +326,7 @@ def build_detail(symbol, source="ssi", as_of=None, window_sessions=5, from_date=
         result["widgets"]["history"] = history_load
     if alert_load["status"] != "ready":
         result["widgets"]["alerts"] = alert_load
+        result["widgets"]["alerts_history"] = alert_load
     if latest_bar_load["status"] != "ready" or alert_state_load["status"] != "ready":
         result["alert_context"] = {**alert_context, "mode": "ohlc_fallback",
                                    "fallback_ohlc_date": (latest_price or {}).get("trading_date"),
