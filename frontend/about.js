@@ -84,13 +84,6 @@
       const trust = (content.trust || []).slice(0, 4).map((item) => `<article class="about-card" data-about-reveal><strong class="about-card-emphasis">${esc(item.emphasis)}</strong><h3>${esc(item.title)}</h3><p>${esc(item.text)}</p></article>`).join("");
       const tech = (content.tech || []).map((item) => `<span class="about-chip"><strong>${esc(item.name)}</strong><span>${esc(item.role)}</span></span>`).join("");
 
-      const milestones = content.milestones?.tab || [];
-      const timeline = milestones.length
-        ? `<div class="about-timeline-tabs" role="tablist" aria-label="${esc(labels.story_tab_aria)}">${milestones.map((item, index) => `<button type="button" id="about-story-tab-${index}" role="tab" aria-controls="about-story-panel-${index}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}" data-about-story-tab="${index}">${esc(item.title)}</button>`).join("")}</div><div class="about-timeline-panels">${milestones.map((item, index) => `<article id="about-story-panel-${index}" role="tabpanel" aria-labelledby="about-story-tab-${index}" tabindex="0" data-about-story-panel="${index}" ${index ? "hidden" : ""}><time>${esc(item.date)}</time><h3>${esc(item.title)}</h3><p>${esc(item.text)}</p></article>`).join("")}</div>`
-        : `<p class="about-empty-note">${esc(labels.no_milestones)}</p>`;
-      const changelog = (content.changelog || []).length
-        ? `<ul class="about-changelog">${content.changelog.map((item) => `<li><time>${esc(item.date)}</time><strong>${esc(item.title)}</strong><span>${esc(item.text)}</span></li>`).join("")}</ul>`
-        : `<p class="about-empty-note">${esc(labels.no_changelog)}</p>`;
       const validationItems = (validation.validations || []).map((item) => `<li><strong>${esc(item.name)}</strong><span>${esc(item.status)}</span><p>${esc(item.result)}</p></li>`).join("");
       const limitationItems = (content.limitations || []).map((item) => `<li>${esc(item)}</li>`).join("");
       const team = content.team || {};
@@ -103,7 +96,7 @@
         ["about-section-hero", labels.nav_hero], ["about-section-stats", labels.nav_stats, statsSection],
         ["about-section-problems", labels.nav_problems], ["about-section-dimensions", labels.nav_dimensions],
         ["about-section-steps", labels.nav_steps], ["about-section-trust", labels.nav_trust],
-        ["about-section-tech", labels.nav_tech], ["about-section-story", labels.nav_story],
+        ["about-section-tech", labels.nav_tech],
         ["about-section-validation", labels.nav_validation], ["about-section-cta", labels.nav_cta]
       ].filter(([, , required]) => required !== "").map(([id, label]) => `<a class="about-section-dot" href="#${id}" data-about-dot="${id}" aria-label="${esc(label)}" title="${esc(label)}"><span aria-hidden="true"></span></a>`).join("");
       const cta = content.call_to_action || {};
@@ -119,7 +112,6 @@
         <section id="about-section-steps" class="about-section" aria-labelledby="about-steps-title"><header class="about-section-heading"><p class="eyebrow">${esc(labels.steps_eyebrow)}</p><h2 id="about-steps-title">${esc(labels.steps_heading)}</h2></header><div class="about-grid about-grid-3">${steps}</div><div class="about-faq"><h3>${esc(labels.faq_heading)}</h3>${faq}<button type="button" class="about-inline-link" data-about-route="tour">${esc(labels.start_tour)}</button></div></section>
         <section id="about-section-trust" class="about-section" aria-labelledby="about-trust-title"><header class="about-section-heading"><p class="eyebrow">${esc(labels.trust_eyebrow)}</p><h2 id="about-trust-title">${esc(labels.trust_heading)}</h2><p>${esc(labels.trust_subtitle)}</p></header><div class="about-grid about-grid-4">${trust}</div></section>
         <section id="about-section-tech" class="about-section" aria-labelledby="about-tech-title"><header class="about-section-heading"><p class="eyebrow">${esc(labels.tech_eyebrow)}</p><h2 id="about-tech-title">${esc(labels.tech_heading)}</h2><p>${esc(labels.tech_subtitle)}</p></header><div class="about-tech">${tech}</div><a class="about-inline-link" href="#methodology" data-about-route="methodology">${esc(labels.methodology_link)}</a></section>
-        <section id="about-section-story" class="about-section" aria-labelledby="about-story-title"><header class="about-section-heading"><p class="eyebrow">${esc(labels.story_eyebrow)}</p><h2 id="about-story-title">${esc(labels.timeline_heading)}</h2></header>${timeline}<div class="about-changelog-wrap"><h3>${esc(labels.changelog_heading)}</h3>${changelog}</div></section>
         <section id="about-section-validation" class="about-section" aria-labelledby="about-validation-title"><header class="about-section-heading"><p class="eyebrow">${esc(labels.validation_eyebrow)}</p><h2 id="about-validation-title">${esc(labels.validation_heading)}</h2><p>${esc(labels.validation_subtitle)}</p></header>${validationItems ? `<ul class="about-validation-list">${validationItems}</ul>` : `<p class="about-empty-note">${esc(labels.validation_unavailable)}</p>`}<div class="about-limitations"><h3>${esc(labels.limitations_heading)}</h3><ul>${limitationItems}</ul></div></section>
         <section id="about-section-cta" class="about-cta" aria-labelledby="about-cta-title"><p class="eyebrow">${esc(labels.cta_eyebrow)}</p><h2 id="about-cta-title">${esc(cta.title)}</h2><p>${esc(cta.text)}</p><div class="about-actions">${(cta.ctas || []).map((item) => pageLink(item, "button button-secondary")).join("")}</div><div class="about-contact"><h3>${esc(labels.contact_heading)}</h3>${members ? `<p><strong>${esc(labels.creator_prefix)}</strong> ${members}</p>` : ""}<p>${contactLinks || esc(labels.no_contact)}</p>${team.course ? `<p><strong>${esc(labels.course_label)}:</strong> ${esc(team.course)}</p>` : ""}${team.supervisor ? `<p><strong>${esc(labels.supervisor_label)}:</strong> ${esc(team.supervisor)}</p>` : ""}</div><p class="about-disclaimer">${esc(content.disclaimer || "")}</p></section>`;
 

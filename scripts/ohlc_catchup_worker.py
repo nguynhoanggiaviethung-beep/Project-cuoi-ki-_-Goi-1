@@ -62,9 +62,27 @@ def _quiet_window(now: datetime) -> bool:
 
 
 def _collector_is_idle(now: datetime) -> tuple[bool, str]:
-    pid, age = _worker_heartbeat_state(now)
-    if pid is not None:
-        return False, f"Collector PID {pid} vẫn đang chạy (heartbeat {age:.0f} giây trước)."
+    # The recovery launcher may invoke this child before its own Python process
+    # exits. A fresh heartbeat alone therefore does not mean the collector is
+    # still writing. The process-wide collector lock is the authoritative
+    # signal; this avoids blocking catch-up on the just-finished recovery PID.
+    collector_lock = CollectorWorkerLock(config.DB_PATH)
+    try:
+        collector_lock.acquire()
+    except WorkerAlreadyRunning:
+        return False, "Collector vẫn đang giữ khóa ghi dữ liệu."
+    else:
+        collector_lock.release()
+    # Ignore the fresh heartbeat of the recovery launcher that has already
+    # marked its collector run ended; its process remains alive while invoking
+    # this child. A genuinely active/new collector still has an open run, and
+    # its heartbeat protects the short interval before the process lock is
+    # acquired.
+    run = database.latest_collector_run(timeout=2)
+    if not run or run.get("ended_at") is None:
+        pid, age = _worker_heartbeat_state(now)
+        if pid is not None:
+            return False, f"Collector PID {pid} vẫn đang chạy (heartbeat {age:.0f} giây trước)."
     spool = CollectorSpool()
     try:
         depths = {kind: spool.depth(kind) for kind in ("quote", "trade", "bar")}

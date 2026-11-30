@@ -22,6 +22,8 @@ Dashboard nghiên cứu thanh khoản cổ phiếu Việt Nam
 
 |Ngày chốt số liệu|25/11/2026|
 
+|Ngày cập nhật mô tả sản phẩm|30/11/2026|
+
 |Nền tảng|Ứng dụng web cục bộ: FastAPI + Streamlit|
 
 
@@ -42,8 +44,86 @@ Tài liệu làm việc – cần rà soát thông tin cá nhân và xác nhận
 - 10. Kết luận
 - Tài liệu tham khảo
 - Phụ lục: quy trình tái lập và ảnh demo
+- Đề cương chi tiết
 
-Phạm vi bằng chứng: báo cáo mô tả trạng thái mã nguồn và các phép đọc dữ liệu kiểm chứng được đến 25/11/2026. Các ảnh giao diện và thông tin tác giả được để chỗ trống để chủ dự án bổ sung. Các kết quả kiểm thử phần mềm không được diễn giải thành bằng chứng dự báo lợi nhuận.
+## Đề cương chi tiết
+
+Khung dưới đây nêu rõ nội dung cần trình bày và bằng chứng nên gắn vào từng chương. Chỉ đưa số liệu/kết quả đã có nguồn; mục chưa có dữ liệu phải ghi là chưa thực hiện hoặc chờ bổ sung.
+
+### 1. Tóm tắt điều hành
+
+- Mục tiêu, người dùng, phạm vi sản phẩm và ranh giới không khuyến nghị/không đặt lệnh.
+- Nguồn dữ liệu, thời điểm chốt số liệu, quy mô và độ phủ; nêu rõ đâu là số liệu đã xác minh.
+- Kết quả triển khai, kiểm thử và kiểm chứng chính; kết luận ngắn cùng các vấn đề còn mở.
+
+### 2. Vấn đề và yêu cầu
+
+- Bối cảnh thanh khoản và khoảng trống mà dashboard muốn hỗ trợ quan sát.
+- Nhóm người dùng, công việc cần hoàn thành và luồng sử dụng điển hình.
+- Yêu cầu chức năng, phi chức năng, phạm vi làm/không làm và tiêu chí chấp nhận.
+
+### 3. Phân tích và thiết kế hệ thống
+
+- Use case và sơ đồ điều hướng giữa Tổng quan, Danh mục, Chi tiết, Xếp hạng, Cảnh báo, Dữ liệu & phương pháp, Giới thiệu.
+- Sơ đồ thành phần và trách nhiệm của nguồn dữ liệu, collector, writer, cơ sở dữ liệu, dịch vụ phân tích, API và giao diện.
+- Luồng tuần tự cho quote/trade realtime và luồng đồng bộ OHLC; nêu retry, spool, lỗi và điểm quan sát vận hành.
+- Mô hình dữ liệu, quan hệ bảng, khóa/chỉ mục chính và các quyết định kiến trúc cùng đánh đổi.
+
+### 4. Nguồn dữ liệu và quản trị chất lượng
+
+- Nguồn/API, trường sử dụng, tần suất, điều kiện truy cập và vai trò từng luồng.
+- Ánh xạ schema, chuẩn hóa mã/giá/thời gian, múi giờ, loại trùng, loại lỗi và xử lý bản tin đến muộn.
+- Bảng lưu trữ, chính sách lưu, độ phủ theo ngày/sàn/mã, dữ liệu thiếu và cách hiển thị trạng thái.
+- Đối chiếu yêu cầu NEO API với nguồn SSI; ghi trạng thái xác nhận của giảng viên hoặc việc cần xử lý.
+
+### 5. Phương pháp và công thức
+
+- Định nghĩa biến, đơn vị, công thức spread, midpoint, độ sâu, mất cân bằng và giá trị giao dịch.
+- Điều kiện mẫu hợp lệ, cửa sổ tính, cách gộp theo mã/phiên và quy tắc xếp hạng.
+- Baseline, quantile, ngưỡng, số phiên tối thiểu, cooldown và logic phát cảnh báo.
+- Mô phỏng đi bộ sổ lệnh: đầu vào, thuật toán, đầu ra, giả định và trường hợp không đủ độ sâu.
+- Ví dụ tính có nhãn “ví dụ minh họa” hoặc dùng một bản ghi thật có mã, thời điểm và nguồn rõ ràng.
+
+### 6. Hiện thực và hướng dẫn sử dụng
+
+- Cấu trúc mã, môi trường chạy, cấu hình an toàn và cách khởi động theo README.
+- Mô tả từng trang: mục đích, bộ lọc, thành phần hiển thị, thao tác và trạng thái dữ liệu.
+- Quy trình demo từ chọn mã đến đọc chỉ số; nêu đầu vào, bước thực hiện và kết quả cần quan sát.
+- Xử lý lỗi, hiệu năng trình duyệt/API, quyền riêng tư và nội dung không được đưa vào repository.
+
+### 7. Kiểm thử, kết quả và đánh giá
+
+- Kế hoạch kiểm thử: unit, tích hợp API, parser/collector, dữ liệu biên, giao diện và tái lập.
+- Ma trận test case: mục tiêu, tiền điều kiện, dữ liệu vào, kết quả mong đợi, kết quả thực tế và trạng thái.
+- Kết quả độ phủ dữ liệu, chất lượng, test và replay; ghi phiên bản source, ngày chạy, môi trường và phạm vi mẫu.
+- Phân tích kết quả so với câu hỏi/tiêu chí; tách rõ điều đã chứng minh với điều chưa thể kết luận.
+
+### 8. Hạn chế, an toàn và trách nhiệm
+
+- Hạn chế nguồn, độ phủ, độ trễ, baseline, snapshot sổ lệnh và mô phỏng.
+- Rủi ro diễn giải, cách trình bày cảnh báo/thiếu dữ liệu và các biện pháp giảm hiểu nhầm.
+- Bảo mật credential, dữ liệu cá nhân, quyền sử dụng dữ liệu và tuyên bố học thuật.
+
+### 9. Hướng phát triển
+
+- Xếp ưu tiên theo mức cần thiết, phụ thuộc, chi phí và rủi ro.
+- Mục tiêu đo được cho từng hạng mục; không trình bày kế hoạch như tính năng đã hoàn thành.
+- Kế hoạch dữ liệu đủ phiên, kiểm định ngoài mẫu, tối ưu hiệu năng và triển khai nhiều người dùng.
+
+### 10. Kết luận
+
+- Đối chiếu kết quả thực hiện với mục tiêu và yêu cầu ban đầu.
+- Tóm tắt đóng góp kỹ thuật/phân tích, bằng chứng hỗ trợ và giới hạn của kết luận.
+- Liệt kê việc bắt buộc hoàn tất trước khi nộp và điều kiện để tiếp tục nghiên cứu.
+
+### Phụ lục đề xuất
+
+- Từ điển biến và đơn vị; sơ đồ kiến trúc/luồng dữ liệu; danh mục endpoint và bảng dữ liệu.
+- Ma trận kiểm thử, lệnh tái lập, checklist vận hành và ảnh chụp giao diện thật có chú thích.
+- Tài liệu tham khảo theo một chuẩn thống nhất; thông tin sinh viên/giảng viên do người làm xác nhận.
+
+
+Phạm vi bằng chứng: mô tả sản phẩm và giao diện được cập nhật theo mã nguồn ngày 30/11/2026; số liệu định lượng, kết quả kiểm thử và phân tích hồi cứu vẫn chốt tại 25/11/2026. Lượt cập nhật này không chạy lại kiểm thử hoặc đồng bộ dữ liệu. Ảnh giao diện và thông tin cá nhân còn chờ chủ dự án bổ sung. Kết quả kiểm thử không phải bằng chứng dự báo lợi nhuận.
 
 
 ## 1. Tóm tắt điều hành
@@ -232,19 +312,36 @@ Thanh khoản lũy kế là tổng giá×khối lượng TradeMessage trong phi�
 ## 6. Triển khai sản phẩm
 
 
-Người dùng mở giao diện cục bộ qua launcher Streamlit; ứng dụng khởi chạy API FastAPI cùng giao diện. Các trang chính: Tổng quan; Danh mục của tôi; Chi tiết cổ phiếu; Xếp hạng; Cảnh báo; Dữ liệu & phương pháp. Bộ lọc theo sàn, mã và thời gian tùy biểu đồ. Ba khối trong phiên được thiết kế là độ rộng thị trường, xếp hạng và thanh khoản thị trường; các biểu đồ còn lại được đặt theo dữ liệu lịch sử/phiên đã hoàn tất, còn OHLC lịch sử được tải riêng khi người dùng yêu cầu.
+Người dùng mở giao diện cục bộ qua launcher Streamlit; ứng dụng khởi chạy API FastAPI cùng giao diện. Các trang chính: Tổng quan; Danh mục của tôi; Chi tiết cổ phiếu; Xếp hạng; Cảnh báo; Dữ liệu & phương pháp; Giới thiệu về dự án. Bộ lọc theo sàn, mã và thời gian tùy biểu đồ. Ba khối trong phiên được thiết kế là độ rộng thị trường, xếp hạng và thanh khoản thị trường; các biểu đồ còn lại dùng dữ liệu lịch sử/phiên đã hoàn tất, còn OHLC lịch sử được tải riêng khi người dùng yêu cầu.
 
 
 |Khu vực|Người dùng nhận được|
 |---|---|
 
-|Tổng quan|KPI spread/độ sâu/độ phủ; độ rộng, xếp hạng và thanh khoản; nhãn nguồn, thời điểm, phiên và trạng thái dữ liệu.|
+|Tổng quan|KPI spread/độ sâu/độ phủ; độ rộng, xếp hạng và thanh khoản; nhãn nguồn, thời điểm, phiên và trạng thái dữ liệu. Màu tăng/giảm và biểu đồ mua/bán được phân biệt rõ trên nền tối.|
 
-|Danh mục / Chi tiết|Theo dõi mã, giá OHLC gần nhất, spread, độ sâu, lịch sử lưu được và mô phỏng sổ lệnh.|
+|Danh mục / Chi tiết|Theo dõi mã, giá OHLC gần nhất, spread, độ sâu, lịch sử lưu được và mô phỏng sổ lệnh. Chi tiết được chia thành tab; bộ lọc thời gian dùng chung cho biểu đồ spread và độ sâu.|
 
 |Xếp hạng / Cảnh báo|Danh sách sàng lọc theo cửa sổ và cảnh báo kèm tiêu chí/độ đủ dữ liệu.|
 
-|Dữ liệu & phương pháp|Nguồn, công thức, ngưỡng, trạng thái collector, timestamp và giới hạn diễn giải.|
+|Dữ liệu & phương pháp|Nguồn, công thức, ngưỡng, trạng thái collector, timestamp, độ phủ theo phiên, chất lượng và giới hạn diễn giải.|
+
+|Giới thiệu về dự án|Mục tiêu, cách sử dụng, các chiều thanh khoản, kiểm chứng, giới hạn và liên hệ; chỉ trình bày số liệu có nguồn.|
+
+
+### 6.1 Giao diện và tương tác cập nhật ngày 30/11/2026
+
+
+Giao diện các trang được đồng bộ theo nền xanh đậm, thẻ bán trong suốt, viền mảnh và chữ sáng để tăng khả năng đọc. Nút thao tác chính dùng màu xanh nổi bật; trạng thái tăng và giảm dùng màu xanh lá và đỏ có độ tương phản cao. Nhãn ngoài phiên được phân biệt với trạng thái dữ liệu cũ để người dùng đọc bối cảnh trước khi diễn giải biểu đồ.
+
+
+Trang Chi tiết cổ phiếu gom nội dung vào các nhóm Tổng quan, Biểu đồ thanh khoản, Sổ lệnh & mô phỏng, và Lịch sử & cảnh báo để giảm việc cuộn qua lại. Bộ chọn phiên/khoảng thời gian đặt ở phần biểu đồ và áp dụng đồng thời cho chuỗi spread và chuỗi độ sâu. Khối lượng mua/bán dùng màu sáng hơn để phân biệt hai phía. Ở trang Tổng quan, nhãn “Tất cả mã” dư thừa được bỏ khỏi cụm điều khiển; cột thay đổi làm rõ hướng tăng hoặc giảm bằng màu.
+
+
+Trang Giới thiệu về dự án thay tab Khác, cung cấp nội dung giới thiệu, cách sử dụng, giải thích các chiều thanh khoản, kiểm chứng, giới hạn và liên hệ. Phần hành trình dự án được bỏ khi không có mốc đã xác minh. Các con số minh họa không được trình bày như thống kê thật; chỉ tiêu vận hành phải gắn với API hoặc trạng thái dữ liệu có nguồn. Ảnh màn hình cần được chụp lại từ phiên bản hiện tại trước khi nộp.
+
+
+Khối liên hệ thắc mắc được căn giữa và nêu người tạo web là Nguyễn Hoàng Gia Việt Hưng, email nguynhoanggiaviethung@gmail.com và hồ sơ LinkedIn: https://www.linkedin.com/in/ho%C3%A0ng-gia-vi%E1%BB%87t-h%C6%B0ng-nguy%E1%BB%85n-b02021389/.
 
 
 ### Quy trình demo có thể tái hiện
@@ -343,7 +440,7 @@ Cách sử dụng an toàn: xem mọi kết quả như thông tin nghiên cứu;
 SLI đã triển khai được một sản phẩm quan sát thanh khoản có chuỗi xử lý dữ liệu, lưu trữ, công thức vi cấu trúc, xếp hạng/cảnh báo/mô phỏng và giao diện giải thích. Sản phẩm sử dụng nhiều trường kinh tế có quan hệ trực tiếp tới chi phí giao dịch và trạng thái sổ lệnh, đồng thời thể hiện nguồn, thời gian và cờ dữ liệu.
 
 
-Bằng chứng hiện có xác nhận mã chạy qua 69 test và dữ liệu lịch sử đã tích lũy nhiều hơn năm phiên tối thiểu, nhưng chưa xác nhận độ phủ đồng đều, hiệu quả tài chính ngoài mẫu, baseline 120 phiên hay tính tương đương với NEO API. Kết quả cần được trình bày trong giới hạn đó. Bước hoàn thiện quan trọng trước khi nộp là xử lý yêu cầu nguồn NEO/SSI, bổ sung ảnh/demo thật, và cung cấp bản dữ liệu tái lập an toàn.
+Bằng chứng định lượng trong báo cáo vẫn chốt ngày 25/11/2026: bộ test được ghi nhận khi đó là 69 test đạt, dữ liệu chưa xác nhận độ phủ đồng đều, hiệu quả tài chính ngoài mẫu, baseline 120 phiên hay tính tương đương với NEO API. Phần giao diện được cập nhật mô tả theo mã nguồn ngày 30/11/2026 nhưng chưa được diễn giải thành kết quả kiểm thử mới. Trước khi nộp cần xử lý yêu cầu nguồn NEO/SSI, bổ sung ảnh/demo thật và cung cấp bản dữ liệu tái lập an toàn.
 
 
 ## Tài liệu tham khảo
@@ -361,7 +458,7 @@ Bằng chứng hiện có xác nhận mã chạy qua 69 test và dữ liệu l�
 [4] SSI Digital. SSI Developers – API Reference, FastConnect WebSocket FAQ, Market Data FAQ và FastConnectData Specs v2.0. https://developers.ssi.com.vn/en/docs/api-reference ; https://developers.ssi.com.vn/en/docs/faq/websocket ; https://developers.ssi.com.vn/docs/faq/market-data ; https://www.ssi.com.vn/upload/files/KHCN/fast%20connect/FastConnectData_Specs_v2_0.pdf. Truy cập 25/11/2026.
 
 
-[5] Tài liệu dự án Stock Liquidity Intelligence: README.md; src/sli/analytics.py; src/sli/ranking.py; src/sli/database.py; src/sli/market_context_service.py; src/sli/bookwalk.py; src/sli/ssi_collector.py; scripts/daily_ohlc_worker.py; tests/. Mã nguồn và dữ liệu nội bộ, bản chốt 25/11/2026.
+[5] Tài liệu dự án Stock Liquidity Intelligence: README.md; src/sli/analytics.py; src/sli/ranking.py; src/sli/database.py; src/sli/market_context_service.py; src/sli/bookwalk.py; src/sli/ssi_collector.py; scripts/daily_ohlc_worker.py; frontend/. Mô tả giao diện đối chiếu mã nguồn ngày 30/11/2026; số liệu nội bộ chốt 25/11/2026.
 
 
 ## Phụ lục A. Từ điển biến rút gọn

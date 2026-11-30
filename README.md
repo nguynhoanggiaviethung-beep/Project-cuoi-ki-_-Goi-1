@@ -177,13 +177,13 @@ Không chạy đồng bộ OHLC đồng thời với collector hoặc khi spool 
 
 1. **Trang không mở:** kiểm tra `http://127.0.0.1:8000/api/status` và `http://127.0.0.1:8501/_stcore/health`; đọc log backend ở `logs\fastapi-streamlit.err.log`. Nếu launcher báo cổng đã bị chiếm, không chạy thêm bản `app.py`; xác định dịch vụ nào đang nghe cổng trước.
 2. **Không có dữ liệu realtime:** xác nhận đang trong phiên, `.env` có khóa SSI hợp lệ và xem `/api/status` để phân biệt socket kết nối, đăng ký kênh, message nhận được và message đã ghi. Trạng thái `connected` riêng lẻ không chứng minh quote đã được lưu.
-3. **Có mục chờ ghi:** xem `spool_queue_depths` trong `/api/status` và `logs\ssi_worker.log`. Ngoài phiên, giữ backend hoạt động hoặc chạy `run_collector.py` một lần để kích hoạt phục hồi; không khởi chạy writer thứ hai khi lượt phục hồi đang chạy. Nếu lỗi DB còn tiếp diễn, không xóa spool/database; giữ nguyên dữ liệu để thử lại sau.
+3. **Có mục chờ ghi:** xem `spool_queue_depths` trong `/api/status` và `logs\ssi_worker.log`. Nếu tác vụ Task Scheduler đã cài, supervisor tiếp tục thử phát lại spool ngoài phiên kể cả khi web tắt. Nếu chưa cài tác vụ, cần khởi chạy `scripts\ssi_worker.py` ngoài phiên để phục hồi một lượt; không mở writer thứ hai khi lượt phục hồi đang chạy. Nếu lỗi DB còn tiếp diễn, không xóa spool/database; các mục sẽ được thử lại và vẫn được giữ trong spool.
 4. **Biểu đồ hoặc xếp hạng thiếu dữ liệu:** kiểm tra ngày OHLC gần nhất và độ phủ tại trang **Dữ liệu & phương pháp** cùng `/api/quality`. OHLC lịch sử không thể tái tạo quote sổ lệnh hay từng giao dịch WebSocket đã bỏ lỡ.
 5. **Giao diện còn trạng thái cũ sau cập nhật mã:** dùng nút làm mới của dashboard hoặc tải lại trình duyệt. Chỉ khởi động lại backend khi cần nạp phiên bản Python mới; không dừng collector đang thu thập.
 
 ### Tự khởi chạy collector khi đăng nhập Windows
 
-Tùy chọn này đăng ký các tác vụ Task Scheduler: supervisor collector lúc 08:55, đồng bộ OHLC SSI lúc 15:10 và catch-up lúc 02:00/15:30 từ thứ Hai đến thứ Sáu. Máy cần bật, đăng nhập và có kết nối mạng. Tác vụ OHLC có khóa chống chạy trùng với supervisor và chỉ ghi sau khi xác nhận collector đã dừng sạch.
+Tùy chọn này đăng ký các tác vụ Task Scheduler: supervisor collector lúc 08:55, đồng bộ OHLC SSI lúc 15:10 và catch-up lúc 02:00/15:30 từ thứ Hai đến thứ Sáu. Máy cần bật, đăng nhập và có kết nối mạng. Sau 15:05, supervisor tự kiểm tra spool và thử phát lại quote/giao dịch rồi bar với thời gian chờ tăng dần, không phụ thuộc dashboard/web. Việc thử lại tiếp tục đến 08:45 trước phiên giao dịch kế tiếp; nếu còn lỗi, các mục vẫn được giữ nguyên trong spool và lượt sau tiếp tục thử. OHLC chỉ chạy sau khi spool rỗng; các tác vụ ghi dùng khóa chống chạy trùng.
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
@@ -204,7 +204,8 @@ Chỉ mở giao diện tại <http://127.0.0.1:8501/> và chỉ khởi chạy b�
 
 ## Đồng bộ lịch sử và vận hành dữ liệu
 
-- Lúc 15:05, supervisor dừng collector graceful; chỉ khi lượt thu thập hôm nay có trạng thái `stopped`, bộ đếm hàng đợi bằng 0 và spool quote/trade/bar rỗng mới khởi chạy `scripts/daily_ohlc_worker.py`.
+- Lúc 15:05, supervisor dừng collector graceful, rồi tự retry spool quote/trade/bar ngoài phiên đến khi rỗng hoặc đến 08:45 trước phiên kế tiếp. Retry chạy từ tiến trình supervisor/Task Scheduler, không cần web mở. Mỗi lượt chỉ chạy một writer; khi DB tạm khóa, spool giữ dữ liệu và supervisor thử lại với backoff. Nếu quá hạn trước phiên mới, supervisor dừng worker theo cây tiến trình để không chặn collector ngày kế tiếp; spool chưa xác nhận vẫn được giữ.
+- Chỉ sau khi spool quote/trade/bar rỗng, supervisor mới khởi chạy `scripts/daily_ohlc_worker.py`; worker OHLC cũng xác nhận lượt collector hôm nay đã kết thúc sạch trước khi ghi.
 - Worker OHLC sau phiên gọi SSI REST tuần tự, cách nhau tối thiểu 1 giây. Tác vụ catch-up chạy lúc 02:00 trước phiên mới, kiểm tra tối đa 5 phiên giao dịch gần nhất và bù OHLC còn thiếu cho tới phiên đã đủ; chỉ ghi khi collector không chạy và spool quote/trade/bar rỗng. Tiến độ từng mã được ghi nguyên tử tại `database/ops/daily-ohlc-sync.json`; nếu bị gián đoạn, lượt sau chỉ gọi lại các mã/ngày còn thiếu. Dashboard chỉ đọc dữ liệu đã lưu, không đồng bộ REST trong request giao diện. Đây là giới hạn bảo thủ phía ứng dụng; điều khoản/quota SSI có hiệu lực cần được xác nhận riêng trước khi tăng tốc.
 - Web đọc báo cáo độ phủ OHLC từ tệp ops; ngày OHLC và `fetched_at` của từng mã trong bảng lịch sử phản ánh dữ liệu thực sự đã lưu.
 - Quote và trade được lưu trong database chính và kho SQLite theo ngày. Các biểu đồ đọc dữ liệu đã chuẩn hóa trong database chính.

@@ -38,7 +38,7 @@ if os.getenv("SLI_NATIVE_STREAMLIT_UI", "0").strip() != "1":
         query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
                  if key not in {"_sli_build", "_sli_refresh"}]
         query.extend([
-            ("_sli_build", "20261122-ui-filter-v2"),
+            ("_sli_build", "20261130-ui-polish-v1"),
             ("_sli_refresh", str(int(datetime.now().timestamp()))),
         ])
         embed_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))

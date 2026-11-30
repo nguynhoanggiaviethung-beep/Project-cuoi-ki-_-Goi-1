@@ -28,6 +28,10 @@ def main() -> int:
         return 0
     spool = CollectorSpool()
     delay = 0.25
+    # Baseline thresholds depend on the symbol/session/phase, not the current
+    # minute. Reuse the compact thresholds across spool batches so backlog
+    # recovery does not rescan months of history for every minute bar.
+    alert_threshold_cache = {}
     try:
         while True:
             # Raw quote/trade writes have priority. Bar materialization waits
@@ -47,7 +51,8 @@ def main() -> int:
             jobs = [(row[1]["observation"], row[1]["observation_id"], row[1]["metrics"])
                     for row in rows]
             try:
-                database.refresh_observation_bar_batch(jobs, "ssi")
+                database.refresh_observation_bar_batch(
+                    jobs, "ssi", alert_threshold_cache=alert_threshold_cache)
                 spool.ack([row[0] for row in rows])
                 delay = 0.25
             except Exception as exc:

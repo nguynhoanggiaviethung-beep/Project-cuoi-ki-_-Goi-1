@@ -251,23 +251,34 @@ def build_positions_live(participation_pct=10, as_of:datetime|None=None, market_
     symbols=sorted({str(row["symbol"]).upper() for row in positions})
     quotes_by_symbol={};history_by_symbol={symbol:[] for symbol in symbols}
     if symbols:
-        placeholders=",".join("?" for _ in symbols)
-        with database.connect(timeout=15) as db:
-            quotes=db.execute(f"""WITH ranked AS (
-                SELECT o.*,m.spread_bps,m.spread_ticks,m.bid_depth_value,m.ask_depth_value,
-                  ROW_NUMBER() OVER(PARTITION BY o.symbol ORDER BY COALESCE(o.received_at_vn,o.received_at_utc) DESC,o.id DESC) rn
-                FROM observations o LEFT JOIN metrics m ON m.observation_id=o.id
-                WHERE o.source='ssi' AND o.validation_status='valid' AND o.symbol IN ({placeholders})
-            ) SELECT * FROM ranked WHERE rn=1""",symbols).fetchall()
-            daily=db.execute(f"""WITH ranked AS (
-                SELECT symbol,replace(trading_date,'/','-') day,close_price,volume,value,
-                  ROW_NUMBER() OVER(PARTITION BY symbol ORDER BY replace(trading_date,'/','-') DESC) rn
-                FROM historical_prices WHERE source='ssi' AND timeframe='1d'
-                  AND replace(trading_date,'/','-'){'<' if in_session else '<='} ?
-                  AND symbol IN ({placeholders}) AND volume IS NOT NULL
-            ) SELECT * FROM ranked WHERE rn<=20 ORDER BY symbol,day DESC""",[clock.date().isoformat(),*symbols]).fetchall()
-        quotes_by_symbol={row["symbol"]:dict(row) for row in quotes}
-        for row in daily:history_by_symbol.setdefault(row["symbol"],[]).append(dict(row))
+        with database.connect(timeout=5) as db:
+            # Positions are usually a small list. Do indexed top-1 lookups per
+            # symbol instead of ranking every matching observation (including
+            # its potentially large raw_payload) on each page load.
+            for symbol in symbols:
+                quote=db.execute("""SELECT o.id,o.symbol,o.market,o.source_ts_vn,o.received_at_vn,o.received_at_utc,
+                    o.last_price,o.bid_price_1,o.bid_volume_1,o.bid_price_2,o.bid_volume_2,
+                    o.bid_price_3,o.bid_volume_3,o.ask_price_1,o.ask_volume_1,
+                    o.ask_price_2,o.ask_volume_2,o.ask_price_3,o.ask_volume_3
+                    FROM observations o
+                    WHERE o.source='ssi' AND o.validation_status='valid' AND o.symbol=?
+                    ORDER BY o.received_at_utc DESC,o.id DESC LIMIT 1""",(symbol,)).fetchone()
+                if quote:quotes_by_symbol[symbol]=dict(quote)
+                # trading_date is stored as YYYY/MM/DD. Keep this query bounded
+                # and index-friendly; normalize and deduplicate the small result
+                # in Python so legacy YYYY-MM-DD rows remain compatible.
+                cutoff=clock.date().isoformat()
+                daily=db.execute("""SELECT symbol,trading_date,close_price,volume,value
+                    FROM historical_prices INDEXED BY ix_historical_prices_symbol_date
+                    WHERE source='ssi' AND symbol=? AND timeframe='1d' AND volume IS NOT NULL
+                    ORDER BY trading_date DESC LIMIT 40""",(symbol,)).fetchall()
+                by_day={}
+                for row in daily:
+                    day=str(row['trading_date']).replace('/','-')[:10]
+                    if (day<cutoff if in_session else day<=cutoff) and day not in by_day:
+                        by_day[day]={"symbol":symbol,"day":day,"close_price":row["close_price"],
+                                     "volume":row["volume"],"value":row["value"]}
+                history_by_symbol[symbol]=sorted(by_day.values(),key=lambda row:row['day'],reverse=True)[:20]
     result=[]
     for position in positions:
         symbol=position["symbol"];quote=quotes_by_symbol.get(symbol);daily=history_by_symbol.get(symbol,[])

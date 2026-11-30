@@ -1,6 +1,7 @@
 """Run the SSI FastConnect collector independently from the FastAPI web process."""
 from __future__ import annotations
 
+import argparse
 import signal
 import subprocess
 import threading
@@ -126,7 +127,21 @@ def _drain_bar_spool(process, timeout_seconds=4 * 3600, runtime=None):
     try:
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                return _spool_depths()["bar"] == 0
+                remaining = _spool_depths()
+                if remaining["bar"] == 0:
+                    return True
+                # A different bar worker may already hold the dedicated lock
+                # (for example, it survived a stalled collector). Do not mark
+                # recovery incomplete just because this launcher could not
+                # acquire the lock on its first attempt; wait for that worker
+                # and retry if it exits before the durable queue is empty.
+                if runtime is not None:
+                    runtime.update(queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
+                                   bar_queue_depth=remaining["bar"], drain_status="draining")
+                time.sleep(10)
+                process = subprocess.Popen([sys.executable, "-u", str(ROOT / "scripts" / "bar_worker.py")],
+                                           cwd=ROOT, env={**__import__("os").environ, "PYTHONUTF8": "1"})
+                continue
             remaining = _spool_depths()
             if runtime is not None:
                 runtime.update(queue_depth=remaining["quote"], trade_queue_depth=remaining["trade"],
@@ -161,12 +176,12 @@ def _run_ohlc_catchup() -> int:
     return int(result.returncode)
 
 
-def _run_offline_spool_recovery() -> int:
+def _run_offline_spool_recovery(run_ohlc=True) -> int:
     """Replay durable pending data outside market hours without connecting to SSI."""
     remaining = _spool_depths()
     if not any(remaining.values()):
-        print("Spool đã rỗng; kiểm tra/bù OHLC ngoài phiên.", flush=True)
-        return _run_ohlc_catchup()
+        print("Spool đã rỗng; " + ("kiểm tra/bù OHLC ngoài phiên." if run_ohlc else "không cần phát lại dữ liệu."), flush=True)
+        return _run_ohlc_catchup() if run_ohlc else 0
 
     lock = CollectorWorkerLock(config.DB_PATH)
     try:
@@ -235,15 +250,27 @@ def _run_offline_spool_recovery() -> int:
                 print(f"Không ghi được heartbeat phục hồi cuối: {type(exc).__name__}: {exc}", flush=True)
         daily_archive.close_all()
         lock.release()
-    if complete:
+    if complete and run_ohlc:
         # Release the collector lock before the separate REST writer starts.
         _run_ohlc_catchup()
     return 0 if complete else 1
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="SSI collector and durable spool recovery worker")
+    parser.add_argument("--spool-only", action="store_true",
+                        help="replay durable queues outside market hours without starting OHLC catch-up")
+    args = parser.parse_args(argv)
     configure_logging("collector")
     now = datetime.now(config.TIMEZONE)
+    in_collection_window = (now.weekday() < 5 and now.date().isoformat() not in config.MARKET_HOLIDAYS
+                           and datetime_time(8, 55) <= now.time() < datetime_time(15, 5))
+    if args.spool_only:
+        if in_collection_window:
+            print("Từ chối spool-only trong phiên; collector realtime đang được ưu tiên.", flush=True)
+            return 2
+        print("Chạy phục hồi spool-only ngoài phiên.", flush=True)
+        return _run_offline_spool_recovery(run_ohlc=False)
     if (now.weekday() >= 5 or now.date().isoformat() in config.MARKET_HOLIDAYS
             or now.time() < datetime_time(8, 55) or now.time() >= datetime_time(15, 5)):
         print("Ngoài cửa sổ thu thập 08:55–15:05; kiểm tra spool và chỉ chạy phục hồi ghi dữ liệu.", flush=True)
@@ -261,7 +288,12 @@ def main() -> int:
 
     worker_id = str(uuid.uuid4())
     runtime = RuntimeState()
-    collector = SsiCollector(runtime, worker_id=worker_id)
+    # bars are materialized only by the dedicated bar_worker process below.
+    # Letting the collector's quote writer also consume the bar spool creates
+    # two independent consumers (the spool has no cross-process claim), which
+    # can race on the same rows and hold the serving SQLite writer lock during
+    # post-close draining.
+    collector = SsiCollector(runtime, worker_id=worker_id, process_bars=False)
     worker_exit = 0
     bar_process = None
     try:

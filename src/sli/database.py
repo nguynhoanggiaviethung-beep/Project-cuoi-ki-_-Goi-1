@@ -246,6 +246,12 @@ def recent_datahub_sessions(limit=10, source="ssi"):
             row["heat"]=[round(float(by_index[i]["coverage_ratio"])*100) if i in by_index and int(by_index[i]["expected_cells"] or 0)>0 else None for i in range(36)]
             row["bars_by_bin"]=[int(by_index[i]["bar_count"] or 0) if i in by_index else 0 for i in range(36)]
             row["snapshots_by_bin"]=[int(by_index[i]["snapshot_count"] or 0) if i in by_index else 0 for i in range(36)]
+            row["expected_cells_total"]=sum(int(b["expected_cells"] or 0) for b in bins)
+            row["observed_cells_total"]=sum(round(float(b["coverage_ratio"] or 0)*int(b["expected_cells"] or 0)) for b in bins)
+            row["needs_summary_refresh"]=bool(bins) and (
+                int(row.get("bar_count") or 0)!=row["observed_cells_total"]
+                or int(row.get("expected_symbols") or 0)<=0
+            )
             quality=db.execute("""SELECT total_records,valid_records,invalid_records,duplicate_records,
                 reason_counts,ohlc_symbols,ohlc_expected,updated_at FROM session_quality
                 WHERE source=? AND session_date=?""",(source,day)).fetchone()
@@ -278,6 +284,14 @@ def build_datahub_session_summary(session_date, source="ssi"):
         if not session:return False
         expected_by_board={str(r["board"] or "").upper():int(r["n"] or 0) for r in db.execute(
             "SELECT upper(trim(board)) board,COUNT(*) n FROM securities_catalog WHERE source=? AND lower(stock_type)='stock' GROUP BY upper(trim(board))",(source,)).fetchall()}
+        observed_symbols_by_board={str(r["board"] or "").upper():int(r["n"] or 0) for r in db.execute(
+            """SELECT upper(trim(c.board)) board,COUNT(DISTINCT b.symbol) n
+               FROM bars_1m b JOIN securities_catalog c ON c.source=b.source AND c.symbol=b.symbol
+               WHERE b.source=? AND b.session_date=? AND b.coverage_status='ok'
+                 AND b.session_phase LIKE 'CONTINUOUS%' AND lower(c.stock_type)='stock'
+               GROUP BY upper(trim(c.board))""",(source,day)).fetchall()}
+        observed_symbols=sum(observed_symbols_by_board.values())
+        expected_symbols=sum(expected_by_board.values())
         minute_rows=db.execute("""SELECT substr(b.minute_vn,12,5) minute,
             COUNT(*) bars,SUM(b.n_snapshots) snapshots,
             SUM(CASE WHEN upper(trim(c.board))='HOSE' THEN 1 ELSE 0 END) hose,
@@ -285,7 +299,7 @@ def build_datahub_session_summary(session_date, source="ssi"):
             SUM(CASE WHEN upper(trim(c.board))='UPCOM' THEN 1 ELSE 0 END) upcom
             FROM bars_1m b JOIN securities_catalog c ON c.source=b.source AND c.symbol=b.symbol
             WHERE b.source=? AND b.session_date=? AND b.coverage_status='ok'
-              AND b.session_phase LIKE 'CONTINUOUS%'
+              AND b.session_phase LIKE 'CONTINUOUS%' AND lower(c.stock_type)='stock'
             GROUP BY substr(b.minute_vn,12,5) ORDER BY minute""",(source,day)).fetchall()
         observed={str(r["minute"]):dict(r) for r in minute_rows}
         bins=[];observed_cells=0;expected_cells_total=0
@@ -340,8 +354,10 @@ def build_datahub_session_summary(session_date, source="ssi"):
             (source,day,totals["valid"]+totals["invalid"],totals["valid"],totals["invalid"],duplicates,
              json.dumps(reasons,ensure_ascii=False),ohlc,expected,updated))
         denominator=sum(expected_by_board.get(board,0)*count for board,count in minutes_by_board.items())
-        db.execute("UPDATE sessions SET coverage_ratio=?,ohlc_symbols=?,ohlc_expected=?,ohlc_synced_at=? WHERE source=? AND session_date=?",
-            (observed_cells/denominator if denominator else 0.0,ohlc,expected,updated,source,day))
+        db.execute("""UPDATE sessions SET bar_count=?,symbol_count=?,expected_symbols=?,coverage_ratio=?,
+            ohlc_symbols=?,ohlc_expected=?,ohlc_synced_at=? WHERE source=? AND session_date=?""",
+            (observed_cells,observed_symbols,expected_symbols,observed_cells/denominator if denominator else 0.0,
+             ohlc,expected,updated,source,day))
     return True
 
 
@@ -1434,7 +1450,8 @@ def insert_observation(observation, source="live"):
         return {"inserted": observation_id is not None, "duplicate": observation_id is None, "id": observation_id}
 
 
-def _refresh_bar(db, observation, source, metrics, observation_id, evaluate_alerts=True):
+def _refresh_bar(db, observation, source, metrics, observation_id, evaluate_alerts=True,
+                 alert_threshold_cache=None):
     received = observation.get("received_at_vn") or observation.get("received_at_utc")
     try:
         stamp = datetime.fromisoformat(received.replace("Z", "+00:00"))
@@ -1492,7 +1509,7 @@ def _refresh_bar(db, observation, source, metrics, observation_id, evaluate_aler
     bar = db.execute("SELECT * FROM bars_1m WHERE source=? AND symbol=? AND minute_vn=?",
                      (source, observation["symbol"], minute)).fetchone()
     if evaluate_alerts:
-        _evaluate_bar_alerts(db, bar, observation_id)
+        _evaluate_bar_alerts(db, bar, observation_id, alert_threshold_cache)
         evaluated_at = datetime.now(config.TIMEZONE).isoformat(timespec="seconds")
         db.execute("""INSERT INTO alert_evaluation_state(source,symbol,last_evaluated_minute,updated_at)
             VALUES(?,?,?,?) ON CONFLICT(source,symbol) DO UPDATE SET
@@ -1525,18 +1542,30 @@ def _baseline_bars(db, bar):
     return [], "insufficient"
 
 
-def _evaluate_bar_alerts(db, bar, observation_id):
+def _evaluate_bar_alerts(db, bar, observation_id, threshold_cache=None):
     if bar["coverage_status"] != "ok" or bar["baseline_bucket"] is None:
         return
-    baseline, mode = _baseline_bars(db, bar)
-    if not baseline:
-        return
-    spread_values = [r["spread_bps"] for r in baseline if r["spread_bps"] is not None]
-    depth_values = [r["total_depth_value"] for r in baseline if r["total_depth_value"] is not None]
-    imbalance_values = [abs(r["queue_imbalance"]) for r in baseline if r["queue_imbalance"] is not None]
-    spread_limit = quantile(spread_values, config.SPREAD_PERCENTILE)
-    depth_limit = quantile(depth_values, config.DEPTH_PERCENTILE)
-    imbalance_limit = quantile(imbalance_values, config.ALERT_IMBALANCE_PERCENTILE)
+    cache_key = (bar["source"], bar["symbol"], bar["market"], bar["session_date"], bar["baseline_bucket"])
+    if threshold_cache is not None and cache_key in threshold_cache:
+        cached = threshold_cache[cache_key]
+        if cached is None:
+            return
+        spread_limit, depth_limit, imbalance_limit, mode, baseline_count = cached
+    else:
+        baseline, mode = _baseline_bars(db, bar)
+        if not baseline:
+            if threshold_cache is not None:
+                threshold_cache[cache_key] = None
+            return
+        spread_values = [r["spread_bps"] for r in baseline if r["spread_bps"] is not None]
+        depth_values = [r["total_depth_value"] for r in baseline if r["total_depth_value"] is not None]
+        imbalance_values = [abs(r["queue_imbalance"]) for r in baseline if r["queue_imbalance"] is not None]
+        spread_limit = quantile(spread_values, config.SPREAD_PERCENTILE)
+        depth_limit = quantile(depth_values, config.DEPTH_PERCENTILE)
+        imbalance_limit = quantile(imbalance_values, config.ALERT_IMBALANCE_PERCENTILE)
+        baseline_count = len(baseline)
+        if threshold_cache is not None:
+            threshold_cache[cache_key] = (spread_limit, depth_limit, imbalance_limit, mode, baseline_count)
     k = max(1, config.ALERT_CONSECUTIVE_BARS)
     recent = db.execute("SELECT * FROM bars_1m WHERE source=? AND symbol=? AND baseline_bucket=? AND minute_vn<=? ORDER BY minute_vn DESC LIMIT ?",
                         (bar["source"], bar["symbol"], bar["baseline_bucket"], bar["minute_vn"], k)).fetchall()
@@ -1560,10 +1589,14 @@ def _evaluate_bar_alerts(db, bar, observation_id):
                             (bar["source"], bar["symbol"], alert_type, cooldown_since)).fetchone()
         if exists:
             continue
-        db.execute("""INSERT INTO alerts (observation_id,symbol,alert_type,severity,metric_value,threshold_value,
+        # A durable bar-spool item may be replayed after the primary DB commit
+        # but before its spool acknowledgement. Ignore the alert uniqueness
+        # conflict so the idempotent bar upsert can finish and the spool row
+        # can be safely acknowledged.
+        db.execute("""INSERT OR IGNORE INTO alerts (observation_id,symbol,alert_type,severity,metric_value,threshold_value,
             baseline_window,triggered_at,status,explanation,source,bucket,baseline_mode,consecutive_bars)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (observation_id, bar["symbol"], alert_type, severity, value, threshold, len(baseline),
+            (observation_id, bar["symbol"], alert_type, severity, value, threshold, baseline_count,
              bar["minute_vn"], "active", explanation, bar["source"], bar["baseline_bucket"], mode, k))
     if len(recent) == k:
         safe = {
@@ -2199,17 +2232,20 @@ def insert_observation_batch(observations, source="ssi", evaluate_alerts=True, r
     return counts
 
 
-def refresh_observation_bar_batch(jobs, source="ssi", evaluate_alerts=True):
+def refresh_observation_bar_batch(jobs, source="ssi", evaluate_alerts=True, alert_threshold_cache=None):
     """Materialize coalesced bars separately from the quote ingest transaction."""
     if not jobs:
         return 0
+    if alert_threshold_cache is None:
+        alert_threshold_cache = {}
     refreshed=0
     chunk_size=25
     for offset in range(0,len(jobs),chunk_size):
         with connect() as db:
             for observation,observation_id,metrics in jobs[offset:offset+chunk_size]:
                 _refresh_bar(db,observation,source,metrics,observation_id,
-                             evaluate_alerts=evaluate_alerts)
+                             evaluate_alerts=evaluate_alerts,
+                             alert_threshold_cache=alert_threshold_cache)
                 refreshed+=1
     return refreshed
 

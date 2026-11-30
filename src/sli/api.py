@@ -747,6 +747,11 @@ def status():
         persisted_lag is None or persisted_lag > 15 or state.get("queue_depth", 0) > 250
     ))
     worker_active = state.get("worker_status") in {"running", "heartbeat_delayed"} and state.get("worker_process_alive", True)
+    # The last live run may be an offline spool-recovery process with no new
+    # messages of its own. Keep its empty heartbeat from hiding the most recent
+    # persisted SSI record reported by the health snapshot.
+    if not state.get("last_persisted_at"):
+        state["last_persisted_at"] = latest_persisted_snapshot
     collection_state = _collection_machine_state(run=worker_run, worker_active=worker_active,
         market_meta=market_meta, status_data=state, database_busy=database_busy)
     # Throughput values are samples stored in the last heartbeat, not live counters.
@@ -2026,7 +2031,8 @@ def _schedule_datahub_backfill(days):
         if market.get("state") == "IN_SESSION":
             _datahub_backfill_lock.release()
             return
-        missing=[str(row["session_date"]) for row in days if not row.get("quality")]
+        missing=[str(row["session_date"]) for row in days
+                 if not row.get("quality") or row.get("needs_summary_refresh")]
         if not missing:
             _datahub_backfill_lock.release()
             return
@@ -2056,7 +2062,7 @@ def datahub_pipeline():
     db_busy=bool(current.get("status_db_busy"))
     current_time=collection.get("updated_at")
     last_received=collection.get("last_received_at")
-    last_saved=collection.get("last_persisted_at")
+    last_saved=collection.get("last_persisted_at") or current.get("last_persisted_at") or current.get("last_data_at")
     status_tone={"success":"ok","warning":"slow","danger":"blocked","neutral":"idle"}.get(tone,"idle")
     nodes=[
         {"id":"ssi","title":"SSI","tone":"ok" if worker and current.get("connection_status") in {"connected","subscribed","stale"} else status_tone,
@@ -2092,7 +2098,7 @@ def datahub_coverage(sessions: int = Query(default=10, ge=1, le=10)):
     return {"source":"ssi","sessions":rows,"summary_job":dict(_datahub_backfill_state),
             "pending_queue":int((current.get("collection_state") or {}).get("queue_total") or 0),
             "generated_at":get_clock_now().isoformat(timespec="seconds"),
-            "definition":"Phần trăm số ô mã-phút có bar liên tục đã lưu so với lịch liên tục theo sàn; ô nghỉ trưa được loại khỏi mẫu."}
+            "definition":"Phần trăm số ô mã-phút có bar liên tục đã lưu so với tổng ô có thể có của toàn bộ mã cổ phiếu trong danh mục SSI theo lịch liên tục từng sàn; giờ nghỉ trưa và phút ngoài giờ liên tục không nằm trong mẫu. Tỷ lệ bản tin hợp lệ có mẫu số riêng là số bản tin đã nhận."}
 
 
 @app.get("/api/meta/quality")

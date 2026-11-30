@@ -33,7 +33,7 @@
     if (q("#dh-source")) q("#dh-source").textContent = "SSI FastConnect";
     if (q("#dh-state")) { const queue=Number(state.queue_total||0); q("#dh-state").textContent=(state.label||"Chưa xác định")+(queue>0?" · "+fmt(queue,0)+" mục chờ ghi":""); }
     if (stateCell) stateCell.dataset.tone = state.tone || "neutral";
-    if (q("#dh-received")) q("#dh-received").textContent = stamp(state.last_received_at);
+    if (q("#dh-received")) q("#dh-received").textContent = stamp(state.last_received_at || state.last_persisted_at || data.last_persisted_at || data.last_data_at);
     if (q("#datahub-updated")) q("#datahub-updated").textContent = "Cập nhật trạng thái lúc "+stamp(state.updated_at);
   };
   window.sliDatahubUpdateStatus = setSummary;
@@ -129,11 +129,23 @@
       const data=await api("/api/meta/coverage?sessions=10");cache.coverage=data;
       const job=data.summary_job||{};
       const latest=data.sessions?.[0];
-      q("#dh-coverage").textContent=latest?fmt(Number(latest.coverage_ratio||0)*100)+"% · "+latest.session_date:"Chưa có phiên";
+      const latestExpected=Number(latest?.expected_cells_total||0);
+      const latestObserved=Number(latest?.observed_cells_total||0);
+      const latestCoverage=latestExpected>0?latestObserved/latestExpected:Number(latest?.coverage_ratio||0);
+      q("#dh-coverage").textContent=latest?fmt(latestCoverage*100)+"% · "+latest.session_date:"Chưa có phiên";
       q("#dh-coverage-job").textContent=job.running?"Đang tổng hợp "+(job.done||0)+"/"+(job.total||0)+" phiên":(job.error?"Lỗi tổng hợp":data.sessions?.length?"SSI · dữ liệu đã lưu":"Chưa có phiên");
       if(job.error)q("#dh-coverage-job").title=job.error;
       const backlogNote=data.pending_queue>0?'<p class="datahub-backlog-note" role="status">Còn '+fmt(data.pending_queue,0)+' mục trong hàng đợi bộ thu thập; bản đồ chỉ mô tả dữ liệu đã lưu và có thể thiếu các mục này.</p>':"";
       if(!data.sessions?.length){box.innerHTML='<div class="datahub-empty">Chưa có tổng hợp phiên SSI. Bảng sẽ hiện khi có phiên được ghi nhận.</div>';return;}
+      const quality=latest.quality||{};
+      const validTotal=Number(quality.total_records||0),validRecords=Number(quality.valid_records||0);
+      const validRate=validTotal>0?validRecords/validTotal:null;
+      const observedSymbols=Number(latest.symbol_count||0),expectedSymbols=Number(latest.expected_symbols||0);
+      const summary='<div class="datahub-coverage-summary" aria-label="Giải thích các tỷ lệ độ phủ">'
+        +'<div><span>Ô mã–phút có bar liên tục</span><strong>'+fmt(latestObserved,0)+' / '+fmt(latestExpected,0)+'</strong><small>'+fmt(latestCoverage*100)+'% trên lịch liên tục toàn danh mục</small></div>'
+        +'<div><span>Mã có bar trong phiên</span><strong>'+(expectedSymbols>0?fmt(observedSymbols,0)+' / '+fmt(expectedSymbols,0):'Chưa có số liệu')+'</strong><small>Mã cổ phiếu có ít nhất một bar / toàn bộ mã trong danh mục SSI</small></div>'
+        +'<div><span>Bản tin hợp lệ đã nhận</span><strong>'+(validRate==null?'Chưa có số liệu':fmt(validRate*100)+'%')+'</strong><small>'+(validTotal>0?fmt(validRecords,0)+' / '+fmt(validTotal,0)+' bản tin; mẫu số riêng':'Chưa có bản tổng hợp chất lượng')+'</small></div>'
+        +'</div>';
       const head='<div class="heat-row heat-head"><b>Phiên</b><div class="heat-cells">'+Array.from({length:36},(_,i)=>'<span>'+(i%6===0?String(9+Math.floor(i/6)).padStart(2,"0")+":00":"")+'</span>').join("")+'</div><b>Độ phủ</b></div>';
       const rows=data.sessions.map(row=>{
         const heat=row.heat||Array(36).fill(null);const bars=row.bars_by_bin||Array(36).fill(0);const snapshots=row.snapshots_by_bin||Array(36).fill(0);
@@ -144,10 +156,11 @@
           const title=lunch?"Nghỉ trưa":String(h).padStart(2,"0")+":"+String((i%6)*10).padStart(2,"0")+"–"+String(nextH).padStart(2,"0")+":"+String(((i+1)%6)*10).padStart(2,"0")+" · "+(value==null?"chưa tổng hợp":value+"% độ phủ")+" · "+fmt(bars[i],0)+" bar · "+fmt(snapshots[i],0)+" snapshot";
           return '<span class="heat-cell '+(lunch?"lunch":tone)+'" title="'+esc(title)+'" aria-label="'+esc(title)+'"></span>';
         }).join("");
-        const ratio=Number(row.coverage_ratio||0)*100;const label=ratio>=80?"Đủ":ratio>0?"Một phần":"Chỉ giá ngày";
+        const expected=Number(row.expected_cells_total||0),observed=Number(row.observed_cells_total||0);
+        const ratio=(expected>0?observed/expected:Number(row.coverage_ratio||0))*100;const label=ratio>=80?"Đủ":ratio>0?"Một phần":"Chỉ giá ngày";
         return '<button class="heat-row" data-session="'+esc(row.session_date)+'" aria-label="Phiên '+esc(row.session_date)+', độ phủ '+fmt(ratio)+' phần trăm"><strong>'+esc(row.session_date)+'</strong><div class="heat-cells">'+cells+'</div><span class="heat-coverage">'+fmt(ratio)+'% · '+label+'</span></button>';
       }).join("");
-      box.innerHTML=backlogNote+'<div class="heatmap-scroll">'+head+rows+'</div>';
+      box.innerHTML=backlogNote+summary+'<div class="heatmap-scroll">'+head+rows+'</div>';
       if(!cache.selectedSession&&data.sessions[0]){cache.selectedSession=data.sessions[0].session_date;void loadQuality(cache.selectedSession);}
       if(job.running)setTimeout(()=>{if(activeTab==="coverage"&&!document.hidden)void loadCoverage();},4000);
     } catch(error) { box.innerHTML='<div class="datahub-empty">Không tải được độ phủ: '+esc(error.message)+'.</div>'; }

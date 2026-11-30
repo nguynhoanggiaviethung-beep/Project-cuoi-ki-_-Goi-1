@@ -908,6 +908,10 @@ body.liquidity-map-modal-open{overflow:hidden}
 .position-risk-table td small{display:block;margin-top:3px;color:#718177;font-size:10px}
 .position-risk-table .button{min-height:30px;padding:5px 8px;font-size:11px}
 .position-risk-panel>.portfolio-legend{line-height:1.6}
+.position-risk-howto{margin:10px 0 14px;padding:12px 15px;border:1px solid rgba(52,211,153,.42);border-left:4px solid #34d399;border-radius:10px;background:rgba(52,211,153,.08);color:#f3fff7;font-size:13px;line-height:1.6}
+.position-risk-howto strong{display:block;margin-bottom:3px;color:#6ee7b7;font-size:14px}
+.position-risk-howto p{margin:3px 0;color:#e7f6eb}
+.position-risk-howto b{color:#fff}
 @media(max-width:760px){.position-risk-form{grid-template-columns:1fr 1fr}.position-risk-controls{grid-template-columns:1fr 42px}.position-risk-controls span{grid-column:1/-1}}
 @media(max-width:480px){.position-risk-form{grid-template-columns:1fr}.position-risk-controls{grid-template-columns:1fr 38px}}
 .portfolio-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.portfolio-tabs [role=tab]{min-height:40px;padding:8px 15px;border:1px solid #cbded0;border-radius:9px;background:#f7faf7;color:#294b38;font:inherit;font-size:13px;font-weight:750;cursor:pointer}.portfolio-tabs [role=tab][aria-selected=true]{border-color:#078445;background:#078445;color:#fff}.portfolio-tabs [role=tab]:focus-visible,.watchlist-empty-onboarding button:focus-visible{outline:3px solid #36ac77;outline-offset:2px}
@@ -1925,6 +1929,13 @@ td,.watchlist-table td,.ranking-table td,.position-risk-table td{background:tran
 #view-watchlist #watchlist-market-status.data-context{background:#102a20!important;border-color:rgba(255,255,255,.18)!important;color:#f3fff7!important}
 #view-watchlist #watchlist-market-status.data-context :where(*){color:#f3fff7!important}
 
+#view-methodology .datahub-coverage-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 10px}
+#view-methodology .datahub-coverage-summary>div{display:grid;gap:4px;min-width:0;padding:10px 12px;border:1px solid rgba(255,255,255,.18);border-radius:12px;background:#102a20}
+#view-methodology .datahub-coverage-summary span{color:#cbd8d1;font-size:12px;font-weight:650}
+#view-methodology .datahub-coverage-summary strong{color:#fff;font-size:18px;line-height:1.2;font-variant-numeric:tabular-nums}
+#view-methodology .datahub-coverage-summary small{color:#cbd8d1;font-size:11px;line-height:1.4}
+@media(max-width:700px){#view-methodology .datahub-coverage-summary{grid-template-columns:1fr}}
+
 /* Keep overview connection and loading status strips on the shared dark surface. */
 #application .view [role="status"] {
   background:#102a20!important;
@@ -2376,4 +2387,99 @@ body:has(#view-methodology:not(.hidden)) .page-shell { height: calc(100dvh - 154
   body:has(#view-methodology:not(.hidden)) .app-header { min-height: 0 !important; padding: 7px 10px !important; }
   body:has(#view-methodology:not(.hidden)) .header-status { justify-content: flex-start !important; flex-wrap: wrap; }
   body:has(#view-methodology:not(.hidden)) .page-shell { height: auto !important; }
+}
+
+/* Final contrast and shared controls requested from the UI review. */
+#view-overview #overview-symbol-label{display:none!important}
+#view-watchlist .watchlist-table td.value-up,
+#application .view .watchlist-table td.value-up,
+#view-watchlist .watchlist-table td.value-up *{color:#4ade80!important;font-weight:900!important;text-shadow:0 0 10px rgba(74,222,128,.2)}
+#view-watchlist .watchlist-table td.value-down,
+#application .view .watchlist-table td.value-down,
+#view-watchlist .watchlist-table td.value-down *{color:#fb7185!important;font-weight:900!important;text-shadow:0 0 10px rgba(251,113,133,.2)}
+#view-detail #detail-history-range-controls{grid-column:1/-1!important;width:100%;margin:0 0 2px!important}
+#view-detail #detail-history-range-controls .history-range-controls,
+#view-detail #detail-history-range-controls .history-range-presets{min-width:0}
+#view-detail #book-validity.outside-session{background:#fbbf24!important;border:1px solid #fde68a!important;color:#172b20!important;box-shadow:0 0 0 2px rgba(251,191,36,.16)}
+#view-detail #book-validity.stale-quote{background:#fb7185!important;border:1px solid #fecdd3!important;color:#32131a!important}
+#view-detail .book-size{background:#0a2118!important;border-color:rgba(255,255,255,.2)!important;color:#fff!important}
+#view-detail .bid-size span{background:#16e085!important;opacity:.88!important;box-shadow:inset 0 0 10px rgba(167,243,208,.28),0 0 8px rgba(22,224,133,.2)}
+#view-detail .ask-size span{background:#ff535d!important;opacity:.88!important;box-shadow:inset 0 0 10px rgba(254,202,202,.24),0 0 8px rgba(255,83,93,.2)}
+#view-about .about-cta .about-contact{display:flex;flex-direction:column;align-items:center;text-align:center}
+#view-about .about-contact h3,#view-about .about-contact p{width:100%;text-align:center}
+#view-about .about-contact p{line-height:1.65}
+@media(max-width:720px){#view-detail #detail-history-range-controls{grid-column:1!important}#view-detail #detail-history-range-controls .history-range-presets{width:100%}}
+
+/* Make compact status badges readable on the dark dashboard. */
+#application .view :where(.chip,.portfolio-asof) {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-height: 30px;
+  padding: 6px 12px !important;
+  border: 1px solid #34d399 !important;
+  border-radius: 999px !important;
+  background: #087a55 !important;
+  color: #f3fff7 !important;
+  font-size: 11px !important;
+  font-weight: 900 !important;
+  line-height: 1.35 !important;
+  letter-spacing: .01em !important;
+  text-align: center;
+  box-shadow: 0 0 0 1px rgba(52,211,153,.18), 0 4px 12px rgba(0,0,0,.2) !important;
+}
+#application .view #book-validity {
+  border-color: #4ade80 !important;
+  background: #bbf7d0 !important;
+  color: #14532d !important;
+}
+#application .view #book-validity.outside-session {
+  border-color: #fde68a !important;
+  background: #fbbf24 !important;
+  color: #172b20 !important;
+}
+#application .view #book-validity.stale-quote {
+  border-color: #fecdd3 !important;
+  background: #fb7185 !important;
+  color: #32131a !important;
+}
+
+/* High-contrast empty state in overview ranking card. */
+#view-overview #overview-ranking .ranking-empty {
+  background:linear-gradient(135deg,#123c2c,#0d3022)!important;
+  border:1px solid #34d399!important;
+  border-left:4px solid #34d399!important;
+  border-radius:12px!important;
+  color:#f3fff7!important;
+  font-weight:700!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 8px 20px rgba(0,0,0,.18)!important;
+}
+
+/* Position data errors remain distinct from locally saved position entries. */
+#view-watchlist .position-risk-howto {
+  background:rgba(52,211,153,.08)!important;
+  border-color:rgba(52,211,153,.42)!important;
+  border-left-color:#34d399!important;
+  color:#f3fff7!important;
+}
+#view-watchlist .position-risk-howto strong { color:#6ee7b7!important; }
+#view-watchlist .position-risk-howto p { color:#e7f6eb!important; }
+#view-watchlist .watchlist-load-error {
+  background:#4a1d20!important;
+  border-color:#fb7185!important;
+  color:#fff!important;
+}
+#view-watchlist .watchlist-load-error .button {
+  border-color:#fda4af!important;
+  background:#be123c!important;
+  color:#fff!important;
+}
+#view-detail #detail-pane-history #detail-alerts .detail-alert-empty.is-unverified {
+  background:#554000!important;
+  border-color:#fbbf24!important;
+  color:#fff3c4!important;
+}
+#view-detail #detail-pane-history #detail-alerts .detail-alert-empty.is-unverified .detail-alert-empty-mark {
+  background:#fbbf24!important;
+  color:#422006!important;
 }

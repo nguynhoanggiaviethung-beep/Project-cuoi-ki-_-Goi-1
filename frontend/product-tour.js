@@ -1,13 +1,16 @@
 (() => {
   const steps = [
-    {route:"overview",selector:"#mode-badge",title:"Trạng thái dữ liệu",copy:"Kiểm tra nguồn SSI, kết nối và độ mới. Chỉ khi hệ thống nhận message mới và xác nhận đã lưu mới được đánh dấu LIVE; ngoài phiên sẽ hiển thị dữ liệu đã lưu gần nhất."},
-    {route:"overview",selector:"#view-overview .filter-bar",title:"Chọn mã và khoảng quan sát",copy:"Chọn một mã hoặc toàn thị trường, rồi chọn cửa sổ biểu đồ. Bộ lọc này giúp bạn xem dữ liệu trong đúng phạm vi cần phân tích."},
-    {route:"overview",selector:"#view-overview .kpi-grid",title:"Đọc các chỉ số chính",copy:"Các thẻ tóm tắt số mã có snapshot, spread, độ sâu sổ lệnh và mất cân bằng mua/bán. Dấu gạch ngang nghĩa là chưa có dữ liệu hợp lệ cho chỉ số đó."},
-    {route:"overview",selector:"#view-overview .market-liquidity-panel",title:"Theo dõi giá trị giao dịch",copy:"Biểu đồ so sánh giá trị khớp lũy kế trong phiên với các phiên tham chiếu cùng thời điểm. Chọn HOSE, HNX hoặc UPCoM để đổi sàn."},
-    {route:"overview",selector:"#view-overview .depth-overview-panel .panel-heading",title:"Quan sát độ sâu sổ lệnh",copy:"Phía trên đường 0 là giá trị niêm yết bên mua; phía dưới là bên bán. Đây là lượng đang chờ trong các mức giá được cung cấp, không đảm bảo sẽ khớp."},
-    {route:"overview",selector:"#view-overview #overview-ranking",title:"Tìm mã để xem tiếp",copy:"Bảng xếp hạng lọc mã theo spread trong cửa sổ đang chọn. Mở Xem tất cả để đổi tiêu chí, sàn, số dòng hoặc tìm mã cụ thể."},
-    {route:"watchlist",selector:"#view-watchlist .watchlist-panel-heading",title:"Tạo danh mục theo dõi",copy:"Thêm mã bạn quan tâm để so spread, độ sâu, lịch sử và chi phí mô phỏng. Ghi chú và danh sách được lưu trong hồ sơ cục bộ trên máy này."},
-    {route:"methodology",selector:"#view-methodology .methodology-collector .panel-heading",title:"Kiểm chứng nguồn và phương pháp",copy:"Tại đây xem trạng thái collector, message nhận được, dữ liệu đã ghi và các bước tính chỉ số. Socket connected riêng lẻ chưa đủ để xác nhận đang có dữ liệu mới."}
+    {route:"overview",selector:"#mode-badge",title:"Trạng thái nguồn và dữ liệu",copy:"Nhãn đầu trang cho biết nguồn và trạng thái hiện tại. Kết nối SSI không tự chứng minh dữ liệu đã được ghi vào cơ sở dữ liệu; hãy đối chiếu mốc nhận, mốc lưu và tuổi dữ liệu. Ngoài phiên, giao diện xem dữ liệu đã lưu gần nhất."},
+    {route:"overview",selector:"#view-overview .filter-bar",title:"Chọn mã và cửa sổ biểu đồ",copy:"Chọn mã cổ phiếu và cửa sổ 30 phút, 60 phút hoặc phiên hôm nay cho các biểu đồ Tổng quan. Mỗi khối có thể dùng phạm vi riêng; đọc mốc phiên và chú thích ngay trên khối trước khi so sánh."},
+    {route:"overview",selector:"#view-overview .market-liquidity-panel",title:"Thanh khoản và độ sâu thị trường",copy:"Thanh khoản thị trường lấy giá trị khớp từ TradeMessage và so với các phiên tham chiếu cùng thời điểm; chọn sàn trong chính biểu đồ. Biểu đồ độ sâu bên cạnh dùng ba mức giá đầu đang niêm yết, không phải toàn bộ sổ lệnh và không đảm bảo khớp."},
+    {route:"overview",selector:"#view-overview #overview-ranking",title:"Đọc bảng top trên Tổng quan",copy:"Khối này xếp spread thấp trong cửa sổ 60 phút và cần tối thiểu 30 bar một phút hợp lệ cho mỗi mã. Đầu phiên hoặc khi thiếu dữ liệu, khối có thể chưa có mã đủ điều kiện; đó là trạng thái thiếu mẫu. Chọn Xem tất cả để mở bộ lọc xếp hạng đầy đủ."},
+    {route:"watchlist",selector:"#view-watchlist .watchlist-panel-heading",title:"Danh mục được lưu trên máy",copy:"Thêm mã vào danh sách để xem giá OHLC gần nhất, spread, độ sâu, cảnh báo và ghi chú. Các tab Theo dõi, Chi phí lệnh và Vị thế phục vụ các việc khác nhau; vị thế do bạn nhập, còn mô phỏng chi phí dùng snapshot SSI đã lưu. Không có lệnh nào được gửi."},
+    {route:"detail",selector:"#detail-symbol-search",activate:"#detail-tab-summary",title:"Mở chi tiết một cổ phiếu",copy:"Tìm theo mã hoặc tên doanh nghiệp rồi chọn kết quả. Tab Tổng quan gom thông tin doanh nghiệp và các chỉ số tại mốc dữ liệu đang có. Nếu quote không đủ hoặc đã cũ, hãy xem nhãn trạng thái thay vì coi dấu gạch ngang là giá trị bằng không."},
+    {route:"detail",selector:"#detail-tab-charts",activate:"#detail-tab-charts",title:"Biểu đồ thanh khoản theo mã",copy:"Tab này có biểu đồ spread và độ sâu từ quote/bar SSI đã lưu. Bộ chọn khoảng thời gian áp dụng chung cho cả hai biểu đồ. OHLC ngày chỉ có giá và khối lượng, không thể dùng để dựng lại lịch sử sổ lệnh."},
+    {route:"detail",selector:"#detail-tab-book",activate:"#detail-tab-book",title:"Sổ lệnh và mô phỏng tĩnh",copy:"Sổ lệnh hiển thị các mức giá/khối lượng SSI đang có. Mô phỏng đi qua tối đa ba mức được hiển thị để ước tính giá trị và trượt giá; đây là phép tính trên snapshot, không gửi lệnh và không đảm bảo giao dịch thực tế sẽ khớp."},
+    {route:"detail",selector:"#detail-tab-history",activate:"#detail-tab-history",title:"Lịch sử giá và cảnh báo của mã",copy:"Tab Lịch sử & cảnh báo chứa OHLC ngày đã lưu và cảnh báo gắn với mã đang chọn. Mục Cảnh báo trên thanh điều hướng đưa tới phần này. OHLC lịch sử không thay thế cảnh báo spread/độ sâu; cảnh báo chỉ có khi dữ liệu quote/bar đủ điều kiện."},
+    {route:"rankings",selector:"#view-rankings .ranking-controls",title:"Lọc trang Xếp hạng",copy:"Chọn cửa sổ, sàn, mã tìm kiếm và số dòng; các tab đổi giữa spread thấp, độ sâu cao, spread nới rộng và độ sâu suy giảm. Mã chỉ xuất hiện khi đủ bar hợp lệ theo ngưỡng tối thiểu; khoảng trống đầu phiên không được tự điền."},
+    {route:"methodology",selector:"#dh-panel-coverage .datahub-panel-heading",activate:"#dh-tab-coverage",title:"Kiểm tra độ phủ và phương pháp",copy:"Trang Dữ liệu & phương pháp có các tab Luồng dữ liệu, Độ phủ và chất lượng, Công thức, Tham số và kiểm chứng, Hạn chế và nguồn. Dùng mốc phiên, số mẫu và lý do loại để hiểu vì sao một chỉ số hoặc xếp hạng chưa xuất hiện."}
   ];
   const root=document.querySelector("#product-tour");
   if(!root)return;
@@ -53,6 +56,7 @@
       await wait(220);
     }
     target?.classList.remove("tour-target-active");
+    if(step.activate)document.querySelector(step.activate)?.click();
     target=document.querySelector(step.selector);
     title.textContent=step.title;copy.textContent=step.copy;count.textContent=`Bước ${index+1}/${steps.length}`;
     back.hidden=index===0;
