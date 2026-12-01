@@ -1323,12 +1323,18 @@ def trades(symbol: str | None = None, limit: int = Query(default=50, ge=1, le=50
 def market_liquidity_intraday(board: str = Query(default="HOSE", pattern="^(HOSE|HNX|UPCOM)$")):
     """Fast current-session turnover series; historical comparison loads separately."""
     source="ssi"
-    meta=_market_meta(source)
+    # This chart only needs the current session clock and persisted trade index.
+    # _market_meta also scans historical OHLC/catalog metadata and is too costly
+    # to put on this dashboard request when the multi-GB SQLite DB is cold.
+    now=get_clock_now()
+    today=now.date().isoformat()
+    calendar=database.session_calendar_overrides(today,today)
+    meta=get_market_state(now,board,calendar=calendar)
     latest_trade=database.latest_trade_timestamp(source)
     if meta.get("state") in {"IN_SESSION","LUNCH_BREAK"}:
-        session_date=str(meta.get("session_date") or get_clock_now().date().isoformat())[:10]
+        session_date=str(meta.get("session_date") or today)[:10]
     else:
-        session_date=str(latest_trade or "")[:10] or str(meta.get("latest_historical_date") or "")[:10]
+        session_date=str(latest_trade or "")[:10] or None
     raw=database.fetch_trade_value_by_minute(source,board,[session_date] if session_date else [])
     current={}
     for row in raw:
@@ -1635,11 +1641,18 @@ def intraday_profile(symbol: str | None = None, window_minutes: int = Query(defa
     start_at=start_at or (f"{from_date}T00:00:00+07:00" if from_date else window_start)
     end_exclusive=end_at or (f"{(datetime.fromisoformat(to_date)+timedelta(days=1)).date().isoformat()}T00:00:00+07:00" if to_date else window_end)
     if historical_range and to_date:
-        meta=_market_meta(selected_source)
-        if (str(to_date)[:10]==str(meta.get("session_date") or "")[:10]
-                and meta.get("state") in {"IN_SESSION","LUNCH_BREAK"} and meta.get("effective_now")):
-            completed_cutoff=datetime.fromisoformat(meta["effective_now"]).replace(second=0,microsecond=0).isoformat(timespec="minutes")
-            end_exclusive=min(end_exclusive,completed_cutoff)
+        # Do not build full market metadata here: it scans large historical
+        # tables and can make the chart's 15s browser request time out. For the
+        # current day, only the clock and the one-day calendar override are
+        # needed to exclude unfinished bars during an active session.
+        now=get_clock_now()
+        current_date=now.date().isoformat()
+        if str(to_date)[:10]==current_date:
+            calendar=database.session_calendar_overrides(current_date,current_date)
+            clock=get_market_state(now,"ALL",calendar=calendar)
+            if clock.get("state") in {"IN_SESSION","LUNCH_BREAK"} and clock.get("effective_now"):
+                completed_cutoff=datetime.fromisoformat(clock["effective_now"]).replace(second=0,microsecond=0).isoformat(timespec="minutes")
+                end_exclusive=min(end_exclusive,completed_cutoff)
     if selected_source in {"live", "ssi"}:
         # Aggregate in a streaming database pass instead of building hundreds
         # of thousands of ticker-minute objects in the API process.
@@ -1770,11 +1783,11 @@ def liquidity_map(window_minutes:int=Query(default=120,ge=15,le=390),
                 return cached[1]
         grouped=database.fetch_liquidity_map_bars(selected_source,start_at,end_at,
             None if historical_range else window_minutes)
-        minimum=config.RANKING_MIN_BARS
+        minimum=config.LIQUIDITY_MAP_MIN_BARS
         for ticker,rows in grouped.items():
             spreads=_numeric([r["spread_bps"] for r in rows]); depths=_numeric([r["total_depth_value"] for r in rows])
             snapshot_count=sum(int(row.get("n_snapshots") or 0) for row in rows)
-            if len(rows)>=minimum and snapshot_count>=config.RANKING_MIN_SNAPSHOTS and spreads and depths:
+            if len(rows)>=minimum and snapshot_count>=config.LIQUIDITY_MAP_MIN_SNAPSHOTS and spreads and depths:
                 points.append({"symbol":ticker,"median_spread_bps":median(spreads),"median_spread_ticks":median(_numeric([r.get("spread_ticks") for r in rows])),"median_total_depth_value":median(depths),"sample_count":len(rows),"snapshot_count":snapshot_count,"sample_kind":"bars_1m"})
     else:
         grouped=database.fetch_recent_observations_by_symbol(selected_source,limit,start_at,end_at)
@@ -1808,7 +1821,7 @@ def liquidity_map(window_minutes:int=Query(default=120,ge=15,le=390),
     eligible_symbols=len(points)
     points=sorted(points,key=lambda p:(p["snapshot_count"],p["sample_count"]),reverse=True)[:250]
     response={"source":selected_source,"points":points,"spread_median":spread_mid,"depth_median":depth_mid,"window_minutes":window_minutes,
-        "minimum_samples":minimum,"minimum_snapshots":config.RANKING_MIN_SNAPSHOTS if selected_source in {"live","ssi"} else minimum,
+        "minimum_samples":minimum,"minimum_snapshots":config.LIQUIDITY_MAP_MIN_SNAPSHOTS if selected_source in {"live","ssi"} else minimum,
         "candidate_symbols":candidate_symbols,"eligible_symbols":eligible_symbols,"shown_symbols":len(points),"depth_axis":"log",
         "note":"Bản đồ mô tả tương đối trong watchlist, không đại diện toàn thị trường."}
     if selected_source in {"live","ssi"}:

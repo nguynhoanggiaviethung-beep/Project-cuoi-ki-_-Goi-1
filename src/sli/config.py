@@ -52,6 +52,9 @@ MIN_BARS_FOR_RANKING = max(1, int(os.getenv("MIN_BARS_FOR_RANKING", os.getenv("R
 # Backward-compatible name retained for existing callers.
 RANKING_MIN_BARS = MIN_BARS_FOR_RANKING
 RANKING_MIN_SNAPSHOTS = max(200, int(os.getenv("RANKING_MIN_SNAPSHOTS", "200")))
+# The overview liquidity map is exploratory, so use a lighter sample gate than rankings.
+LIQUIDITY_MAP_MIN_BARS = max(1, int(os.getenv("LIQUIDITY_MAP_MIN_BARS", "15")))
+LIQUIDITY_MAP_MIN_SNAPSHOTS = max(1, int(os.getenv("LIQUIDITY_MAP_MIN_SNAPSHOTS", "100")))
 ORDER_COST_LEVELS = max(1, min(10, int(os.getenv("ORDER_COST_LEVELS", "3"))))
 # Alert thresholds alias the same fixed classification thresholds used by watchlists.
 SPREAD_PERCENTILE = STRESS_SPREAD_PERCENTILE

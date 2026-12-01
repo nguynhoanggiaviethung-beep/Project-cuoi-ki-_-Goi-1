@@ -1717,6 +1717,7 @@ td,.watchlist-table td,.ranking-table td,.position-risk-table td{background:tran
 .connection-dialog-card>p:not(.eyebrow){color:rgba(231,246,235,.76)}
 .connection-dialog-status{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.25);color:#c8f7d9!important}
 .product-tour-card{background:#0d2a20;border-color:rgba(255,255,255,.2);color:#f3fff7}
+#product-tour .product-tour-card{max-height:calc(100vh - 28px);overflow-y:auto}
 .product-tour-card h2,.product-tour-card p{color:#f3fff7}
 .sli-page-loading{background:rgba(3,17,12,.82);backdrop-filter:none;-webkit-backdrop-filter:none}
 .sli-page-loading-card{background:#0d2a20;border-color:rgba(255,255,255,.2);color:#f3fff7}

@@ -266,6 +266,12 @@ Trang **Dữ liệu & phương pháp** hiển thị đăng ký sàn/kênh, ACK, 
 
 Schema INV-C `portfolio_positions` được tạo bằng migration bổ sung khi FastAPI backend khởi động; migration không chạy full bootstrap hoặc đổi chế độ WAL của database lịch sử. Worker SSI chạy tách tiến trình, nên cập nhật backend để nạp route không yêu cầu khởi chạy lại worker. Hồ sơ vị thế được lưu cục bộ và bắt đầu rỗng; người dùng tự thêm vị thế thật, ứng dụng không tạo dữ liệu danh mục mẫu.
 
+### Bản đồ thanh khoản trên trang Tổng quan
+
+Bản đồ chỉ đưa một mã lên biểu đồ khi dữ liệu SSI đã lưu trong khoảng thời gian đang chọn có tối thiểu **15 bar một phút hợp lệ** và tổng cộng **100 snapshot**. Đây là ngưỡng mẫu riêng cho bản đồ khám phá; không thay đổi ngưỡng của bảng xếp hạng/cảnh báo hoặc baseline 10 phiên. Mã thiếu spread hay độ sâu hợp lệ cũng không được vẽ. Nếu muốn xem nhiều mã hơn, có thể chọn cửa sổ dài hơn hoặc một khoảng lịch sử có dữ liệu.
+
+Hai ngưỡng có thể cấu hình bằng biến môi trường `LIQUIDITY_MAP_MIN_BARS` và `LIQUIDITY_MAP_MIN_SNAPSHOTS` (mặc định lần lượt là `15` và `100`). API trả số mã ứng viên, số mã đủ điều kiện và ngưỡng đang dùng để giao diện giải thích kết quả. Ngưỡng thấp hơn giúp tăng độ phủ nhưng mỗi mã có ít quan sát hơn, vì vậy trung vị spread/độ sâu trên bản đồ có thể kém ổn định; đây chỉ là so sánh tương đối, không phải xếp hạng hay khuyến nghị giao dịch.
+
 ### Quy tắc baseline và cơ sở ngưỡng
 
 ![Minh họa điều kiện baseline: 10 phiên và 120 bar một phút](docs/images/baseline-window.svg)
