@@ -20,6 +20,7 @@ Stock Liquidity Intelligence (SLI) giúp nhà đầu tư quan sát điều kiệ
 
 - Quote, sổ lệnh và giao dịch khớp được nhận từ **SSI FastConnect WebSocket**; OHLC ngày được đồng bộ từ **SSI Market Data REST**.
 - Dữ liệu được chuẩn hóa và lưu trong SQLite cục bộ. `database/sli.sqlite3` là database truy vấn chính; các file `database/YYYY-MM-DD.sqlite` là bản lưu thô theo ngày.
+- Các bản sao lưu SQLite dung lượng lớn nằm trong `database/backups/` và được `.gitignore` loại khỏi Git có chủ đích. Chỉ giữ database trên máy hoặc kho lưu trữ backup riêng; không ép thêm (`git add -f`) database hay file WAL/SHM vào commit.
 - WebSocket gửi dữ liệu theo sự kiện. Mã không phát sinh cập nhật có thể không có quote mới trong một khoảng thời gian; SLI không tự điền dữ liệu giả để tạo độ phủ 100%.
 - `connected` chỉ xác nhận kết nối. Hãy xem thêm thời điểm quote nhận/lưu gần nhất và trạng thái trong `/api/status`.
 - OHLC lịch sử không thay thế dữ liệu sổ lệnh. Độ sâu và spread chỉ có khi SSI gửi snapshot tương ứng.
@@ -198,6 +199,11 @@ Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI Daily OHL
 Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI OHLC Catch-up" -Confirm:$false
 ```
 
+## Đồng bộ mã nguồn lên GitHub
+
+- Thư mục `database/backups/` và các database runtime được giữ cục bộ; chúng không cần đồng bộ để cập nhật mã nguồn. `.gitignore` chặn các backup SQLite lớn khỏi commit.
+- Cập nhật bình thường bằng **Sync Changes** trong VS Code hoặc `git pull --rebase` rồi `git push`. Trước khi đồng bộ, xem Source Control để chắc chắn chỉ có mã nguồn/tài liệu cần gửi.
+- Nếu GitHub báo `GH001: Large files detected`, một file lớn đã nằm trong commit chưa push. Chỉ thêm `.gitignore` hoặc xóa file ở thư mục làm việc là chưa đủ: phải loại file đó khỏi toàn bộ lịch sử commit chưa push. Giữ nguyên database cục bộ; không xóa database chính và không force-push lên nhánh dùng chung.
 ## Cổng chạy
 
 Chỉ mở giao diện tại <http://127.0.0.1:8501/> và chỉ khởi chạy bằng `scripts\run_streamlit.ps1`. Launcher kiểm tra sức khỏe, tái sử dụng FastAPI/Streamlit nếu đang chạy, và chỉ khởi tạo phần còn thiếu; không tạo thêm bản chạy song song. Cổng 8000 là backend nội bộ cần cho dashboard được nhúng, không phải địa chỉ giao diện thứ hai. Nếu một cổng bị chiếm nhưng dịch vụ không khỏe mạnh, kiểm tra tiến trình thay vì chạy thêm lệnh `app.py` hoặc `streamlit run`.
@@ -241,7 +247,7 @@ Schema INV-C `portfolio_positions` được tạo bằng migration bổ sung khi
 
 ### Quy tắc baseline và cơ sở ngưỡng
 
-Nhãn thuận lợi/căng thẳng dùng phân vị lịch sử riêng theo mã và cùng pha trong ngày: P25/P75 mô tả hai tứ phân vị thuận lợi; P90/P10 đánh dấu hai đuôi 10% căng thẳng. Baseline hiện dùng tối đa 10 phiên hoàn tất gần nhất, cần đủ 10 phiên riêng biệt và tối thiểu 120 bar hợp lệ; nếu cùng pha chưa đủ bar, hệ thống gộp các pha hợp lệ của chính mã đó. Dưới một trong hai ngưỡng này, giao diện báo thiếu baseline và không gán nhãn. Cửa sổ 10 phiên là lựa chọn vận hành để tăng khả năng có mẫu, không đồng nghĩa đã được kiểm chứng thống kê hay tối ưu sinh lợi. Phân vị mẫu dùng nội suy Type 7 (Hyndman–Fan); các mức phần trăm là quy ước sàng lọc nội bộ, không phải ngưỡng bắt buộc của HOSE/HNX/UPCoM.
+Nhãn thuận lợi/căng thẳng dùng phân vị lịch sử riêng theo mã và cùng pha trong ngày: P25/P75 mô tả hai tứ phân vị thuận lợi; P90/P10 đánh dấu hai đuôi 10% căng thẳng. Baseline hiện dùng tối đa 10 phiên hoàn tất gần nhất và đồng thời cần đủ 10 phiên riêng biệt cùng tối thiểu 120 bar 1 phút hợp lệ. **120 bar là 120 quan sát theo phút, không phải 120 phiên giao dịch.** Nếu dữ liệu cùng pha chưa đủ bar, hệ thống gộp các pha hợp lệ của chính mã đó. Thiếu một trong hai điều kiện (10 phiên hoặc 120 bar), giao diện báo thiếu baseline và không gán nhãn. Cửa sổ 10 phiên là lựa chọn vận hành để tăng khả năng có mẫu, không đồng nghĩa đã được kiểm chứng thống kê hay tối ưu sinh lợi. Phân vị mẫu dùng nội suy Type 7 (Hyndman–Fan); các mức phần trăm là quy ước sàng lọc nội bộ, không phải ngưỡng bắt buộc của HOSE/HNX/UPCoM.
 
 Cảnh báo mất cân bằng sổ lệnh dùng P90 của trị tuyệt đối queue imbalance trong baseline đủ điều kiện của cùng mã/sàn/pha; không dùng ngưỡng tuyệt đối 0,60 chung cho mọi mã. Cảnh báo cần ba bar hợp lệ liên tiếp để bỏ dao động đơn lẻ; thời gian chờ 15 phút chỉ hạn chế lặp thông báo, không phải ngưỡng dự báo.
 

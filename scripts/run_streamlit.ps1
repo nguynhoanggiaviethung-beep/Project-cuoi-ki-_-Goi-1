@@ -43,7 +43,7 @@ if (-not $apiReady) {
 $uiListener = Get-NetTCPConnection -LocalPort 8501 -State Listen -ErrorAction SilentlyContinue
 if ($uiListener) {
     try {
-        $null = Invoke-WebRequest -Uri "http://127.0.0.1:8501/_stcore/health" -TimeoutSec 4
+        $null = Invoke-WebRequest -Uri "http://127.0.0.1:8501/_stcore/health" -TimeoutSec 4 -UseBasicParsing
         Start-Process $UiUrl
         Write-Host "Streamlit đã chạy; mở $UiUrl"
         return

@@ -2550,3 +2550,9 @@ body:has(#view-methodology:not(.hidden)) .page-shell { height: calc(100dvh - 154
 #view-detail .symbol-suggestion:hover,#view-detail .symbol-suggestion:focus{background:#14543d!important;color:#fff!important;outline:2px solid #34d399!important;outline-offset:-2px}
 #view-detail .symbol-suggestion-empty{color:#d1fae5!important}
 #view-detail .symbol-suggestions{scrollbar-color:#34d399 #0a2118}
+/* Keep calculated bookwalk details readable in the dark detail workspace. */
+#view-detail .bookwalk-calculation{background:#102a20!important;border-color:rgba(255,255,255,.2)!important;border-left-color:#34d399!important;color:#f3fff7!important}
+#view-detail .bookwalk-calculation h3{color:#a7f3d0!important}
+#view-detail .bookwalk-calculation p,#view-detail .bookwalk-calculation b{color:#f3fff7!important}
+/* Dark amber highlight for simulated ask levels, with readable text. */
+#view-detail .book-price.ask-price.consumed-price{background:#c98a00!important;color:#111c17!important;box-shadow:inset 0 0 0 1px #f3bd36,0 0 0 1px rgba(243,189,54,.24)!important}
