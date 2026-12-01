@@ -4,80 +4,55 @@
 
 ![Sơ đồ tổng quan Stock Liquidity Intelligence](docs/images/project-architecture.svg)
 
-## Dự án làm gì?
+## SLI trong một phút
 
-Stock Liquidity Intelligence (SLI) giúp nhà đầu tư quan sát điều kiện thanh khoản của từng mã và toàn thị trường qua nhiều góc nhìn:
+| Bạn muốn… | Mở trang |
+|---|---|
+| Quan sát thị trường, spread và độ sâu | **Tổng quan** |
+| Ghi chú mã và theo dõi vị thế cá nhân | **Danh mục của tôi** |
+| Xem sổ lệnh, lịch sử và mô phỏng trên snapshot | **Chi tiết cổ phiếu** |
+| Sàng lọc theo dữ liệu đủ điều kiện | **Xếp hạng · Cảnh báo** |
+| Kiểm tra nguồn, độ phủ và chất lượng | **Dữ liệu & phương pháp** |
 
-- **Tổng quan:** độ rộng thị trường, giá trị/khối lượng giao dịch, bối cảnh OHLC và các biểu đồ thanh khoản.
-- **Danh mục của tôi:** theo dõi mã, spread, độ sâu, trạng thái dữ liệu và ghi chú cục bộ.
-- **Chi tiết cổ phiếu:** sổ lệnh gần nhất, spread, độ sâu, lịch sử trong phiên và mô phỏng đi bộ sổ lệnh trên snapshot.
-- **Xếp hạng và cảnh báo:** sàng lọc theo dữ liệu đã lưu và baseline lịch sử của mã.
-- **Dữ liệu & phương pháp:** trạng thái collector, độ phủ, thời điểm dữ liệu và cách tính chỉ tiêu.
-
-Đây là công cụ quan sát và phân tích, **không dự báo giá, không đưa khuyến nghị mua/bán và không gửi lệnh giao dịch**.
+**SLI chỉ hỗ trợ quan sát và nghiên cứu:** không dự báo giá, không khuyến nghị mua/bán và không gửi lệnh.
 
 ## Dữ liệu và giới hạn
 
-- Quote, sổ lệnh và giao dịch khớp được nhận từ **SSI FastConnect WebSocket**; OHLC ngày được đồng bộ từ **SSI Market Data REST**.
-- Dữ liệu được chuẩn hóa và lưu trong SQLite cục bộ. `database/sli.sqlite3` là database truy vấn chính; các file `database/YYYY-MM-DD.sqlite` là bản lưu thô theo ngày.
-- Các bản sao lưu SQLite dung lượng lớn nằm trong `database/backups/` và được `.gitignore` loại khỏi Git có chủ đích. Chỉ giữ database trên máy hoặc kho lưu trữ backup riêng; không ép thêm (`git add -f`) database hay file WAL/SHM vào commit.
-- WebSocket gửi dữ liệu theo sự kiện. Mã không phát sinh cập nhật có thể không có quote mới trong một khoảng thời gian; SLI không tự điền dữ liệu giả để tạo độ phủ 100%.
-- `connected` chỉ xác nhận kết nối. Hãy xem thêm thời điểm quote nhận/lưu gần nhất và trạng thái trong `/api/status`.
-- OHLC lịch sử không thay thế dữ liệu sổ lệnh. Độ sâu và spread chỉ có khi SSI gửi snapshot tương ứng.
-- Toàn bộ thời gian hiển thị dùng múi giờ `Asia/Ho_Chi_Minh`. Lịch phiên theo sàn được khai báo tập trung tại `src/sli/config.py`.
-
-## Kiến trúc và chuỗi tạo giá trị
-
-Sơ đồ phía trên mô tả luồng đang triển khai của SLI. Không bỏ lớp lưu trữ hay lớp phân tích: dữ liệu SSI được lưu trước khi các chỉ tiêu và kết quả phân tích được đưa lên giao diện.
-
-| Lớp | Nhiệm vụ trong SLI | Thành phần mã nguồn / dữ liệu |
+| Nguồn / lớp | Nội dung | Lưu ý |
 |---|---|---|
-| Nguồn SSI | FastConnect WebSocket cung cấp quote, sổ lệnh và TradeMessage; Market Data REST cung cấp OHLC lịch sử. | `src/sli/ssi_collector.py`, `scripts/daily_ohlc_worker.py` |
-| Thu thập | Collector xác thực, đăng ký luồng, nhận bản tin, quản lý reconnect, retry, hàng đợi và trạng thái lưu; worker OHLC chạy riêng sau phiên. | `src/sli/ssi_collector.py`, `scripts/ssi_worker.py`, `scripts/daily_ohlc_worker.py` |
-| Chuẩn hóa / lưu trữ | Chuẩn hóa mã và thời gian Việt Nam, kiểm tra dữ liệu thiếu/bất thường, chống trùng; lưu quan sát, giao dịch, bar phút và OHLC vào SQLite. | `src/sli/analytics.py` (`map_message`, `validate_observation`), `src/sli/database.py`, `database/sli.sqlite3` |
-| Logic tài chính | Tính spread, bước giá, độ sâu bid/ask, mất cân bằng và giá trị giao dịch; OHLC được giữ riêng làm bối cảnh giá lịch sử. | `src/sli/analytics.py`, `src/sli/database.py`, `src/sli/bookwalk.py` |
-| Phân tích / mô hình | Tạo xếp hạng và cảnh báo từ dữ liệu đủ điều kiện; so sánh với baseline lịch sử; mô phỏng chi phí đi bộ sổ lệnh trên snapshot đang có. Đây là công cụ sàng lọc, chưa được chứng minh dự báo lợi nhuận. | `src/sli/api.py`, `src/sli/detail_service.py`, `src/sli/investor_service.py`, `src/sli/bookwalk.py` |
-| Giao diện sản phẩm | FastAPI cung cấp API; Streamlit nhúng giao diện dashboard để xem biểu đồ, xếp hạng, danh mục, cảnh báo và trạng thái chất lượng dữ liệu. Giao diện phân biệt dữ liệu realtime với dữ liệu lịch sử đã lưu. | `src/sli/api.py`, `streamlit_app.py`, `frontend/` |
-| Người dùng / giá trị | Nhà đầu tư quan sát độ sâu và spread, so sánh điều kiện thanh khoản theo mã/thời gian, xem cảnh báo và ước tính chi phí trên lượng sổ đang hiển thị để tự đánh giá. Hệ thống không đặt lệnh hoặc khuyến nghị mua/bán. | Các trang Tổng quan, Danh mục của tôi, Chi tiết cổ phiếu, Xếp hạng và Cảnh báo |
+| SSI FastConnect · WebSocket | Quote, sổ lệnh, TradeMessage | Dữ liệu theo sự kiện; không nội suy phần thiếu |
+| SSI Market Data · REST | OHLC ngày | Không thể khôi phục lịch sử sổ lệnh hoặc từng giao dịch |
+| SQLite cục bộ | Database chính, spool bền và kho theo ngày | Bị loại khỏi Git; muốn xem lịch sử cần nhận bản database riêng |
+| Dashboard | FastAPI + Streamlit | Kết nối chưa có nghĩa là message đã được ghi |
 
-### Luồng xử lý khi hệ thống chạy
+## Luồng dữ liệu
 
-![Sơ đồ chi tiết luồng realtime, OHLC, lưu trữ, phân tích và phục hồi](docs/images/system-data-lifecycle.svg)
+![Sơ đồ chi tiết vòng đời dữ liệu](docs/images/system-data-lifecycle.svg)
 
-Sơ đồ này mô tả hai nguồn dữ liệu riêng và nơi chúng gặp nhau trong kho đã lưu:
+~~~mermaid
+flowchart LR
+    WS["SSI FastConnect<br/>quote · sổ lệnh · giao dịch"] --> C["Collector"]
+    C --> S["Spool bền"]
+    S --> DB["SQLite chính"]
+    DB --> A["Chỉ tiêu và cảnh báo"]
+    REST["SSI Market Data REST<br/>OHLC ngày"] --> OHLC["OHLC worker"] --> DB
+    A --> API["FastAPI"] --> UI["Dashboard Streamlit"]
+    S -. "retry ngoài phiên" .-> DB
+~~~
 
-1. **Realtime:** SSI FastConnect gửi quote/sổ lệnh và TradeMessage qua WebSocket. `ssi_collector.py` chuẩn hóa bản tin, kiểm tra trường dữ liệu, ghi message vào spool SQLite bền trước rồi chuyển batch sang database chính và kho theo ngày. Quote hợp lệ đồng thời tạo công việc bar phút cho `bar_worker.py`.
-2. **Lưu bền và thử lại:** quote, trade và bar được theo dõi thành các hàng đợi riêng. Khi database chính bận hoặc một batch lỗi, dữ liệu chưa được xác nhận khỏi spool; worker thử lại. Vì thế `connected` chỉ cho biết socket đã nối, còn trạng thái lưu phải được kiểm tra qua mốc ghi và số lượng backlog.
-3. **Phục hồi ngoài phiên:** `scripts/ssi_worker.py` chạy chế độ writer-only, không mở kết nối SSI. Nó phát lại quote/trade trước, rồi mới phát lại bar. Backend kiểm tra spool lúc khởi động ngoài giờ và yêu cầu worker độc lập chạy nếu phát hiện backlog; khóa worker tránh mở hai writer cùng lúc. Chỉ khi cả ba hàng đợi về 0 mới xác nhận drain hoàn tất.
-4. **OHLC lịch sử:** SSI Market Data REST được gọi bởi `daily_ohlc_worker.py` hoặc `ohlc_catchup_worker.py`, không phải trong request tải dashboard. Worker ghi theo mã/ngày vào `historical_prices`, có giới hạn tốc độ, retry và lưu tiến độ. OHLC không khôi phục lịch sử sổ lệnh hoặc từng giao dịch WebSocket.
-5. **Phân tích và hiển thị:** các dịch vụ đọc dữ liệu đã lưu để tính spread, độ sâu, mất cân bằng, baseline, xếp hạng, cảnh báo và mô phỏng đi bộ sổ lệnh. FastAPI cung cấp kết quả/trạng thái cho giao diện Streamlit. Kết quả đi kèm đơn vị, thời điểm, nguồn và trạng thái thiếu/cũ khi dữ liệu chưa đủ.
-
-Ví dụ cụ thể: quote bid/ask SSI → kiểm tra hợp lệ → spool bền → database → tính spread và độ sâu → đối chiếu baseline hoặc mô phỏng đi bộ sổ → dashboard hiển thị kết quả cùng nguồn, thời điểm và giới hạn → người dùng tự đánh giá. SLI không nội suy phần thiếu thành dữ liệu quan sát thật, không gửi lệnh và không đưa khuyến nghị mua/bán.
-
-Các điểm kiểm chứng vận hành nằm ở `/api/status` (trạng thái kết nối, nhận/ghi và queue), `/api/quality` (chất lượng/độ phủ), `/api/collector/runs` (lịch sử lượt chạy) và `logs/ssi_worker.log` (log collector/phục hồi). README hướng dẫn chạy chi tiết ở phần sau.
+**Điểm cần nhớ:** chỉ xác nhận drain hoàn tất khi worker kết thúc sạch và quote, trade, bar đều bằng 0. OHLC là luồng riêng; nó không thay thế dữ liệu WebSocket.
 
 ## Cấu trúc dự án
 
 ![Sơ đồ cấu trúc repository](docs/images/project-structure.svg)
 
-```text
-.
-├── app.py                   # Backend FastAPI/Uvicorn và API dữ liệu
-├── streamlit_app.py         # Giao diện người dùng Streamlit
-├── src/sli/                 # API, lịch phiên, collector, phân tích và SQLite
-├── frontend/                # Dashboard HTML, CSS, JavaScript và tài nguyên tĩnh
-├── scripts/                 # Worker SSI, tác vụ Windows, launcher Streamlit và công cụ dữ liệu
-├── tests/                   # Kiểm thử các logic backend
-├── database/                # SQLite cục bộ (không đưa dữ liệu runtime lên GitHub)
-├── docs/images/             # Hình kiến trúc, vòng đời dữ liệu và cấu trúc repository
-├── .env.example             # Mẫu cấu hình; không chứa khóa thật
-├── requirements.txt         # Dải phiên bản thư viện tương thích
-└── requirements.lock       # Phiên bản thư viện đã khóa để cài lại ổn định
-```
+Các thư mục cần biết: src/sli (API, lưu trữ, phân tích), frontend (giao diện), scripts (launcher và worker), docs/images (sơ đồ), tests (kiểm thử).
 
 ## Hướng dẫn chạy chi tiết trên Windows
 
-SLI chạy bằng ba thành phần riêng: FastAPI (API nội bộ, cổng 8000), Streamlit (giao diện, cổng 8501) và SSI collector (worker thu thập). Dùng launcher bên dưới để tránh tạo nhiều bản backend/giao diện.
+FastAPI chạy nội bộ ở cổng 8000; Streamlit hiển thị dashboard ở cổng 8501; collector là worker riêng.
+
+![Sáu bước chạy SLI lần đầu trên Windows](docs/images/quick-start-windows.svg)
 
 ### 1. Kiểm tra yêu cầu
 
@@ -149,6 +124,9 @@ Invoke-RestMethod http://127.0.0.1:8000/api/status
 
 Lệnh đầu trả mã HTTP 200 là giao diện đã lên; lệnh sau trả JSON là backend phản hồi. Khi ngoài phiên, trạng thái `Ngoài phiên` và mốc dữ liệu đã lưu gần nhất là bình thường. Mở dashboard thành công không đồng nghĩa database đã có dữ liệu hoặc collector đang chạy.
 
+<details>
+<summary>Thu thập dữ liệu, phục hồi backlog và đồng bộ OHLC (tùy chọn)</summary>
+
 ### 5. Bắt đầu thu thập dữ liệu SSI
 
 Mở một cửa sổ PowerShell riêng, vẫn tại thư mục repository:
@@ -187,6 +165,8 @@ Log collector/phục hồi: `logs\ssi_worker.log`. Log backend: `logs\fastapi-st
 
 Không chạy đồng bộ OHLC đồng thời với collector hoặc khi spool còn backlog. Các lời gọi REST được tuần tự hóa và có khoảng nghỉ cấu hình bảo thủ; xác nhận hạn mức SSI hiện hành trước khi tăng tốc.
 
+</details>
+
 ### 8. Dừng và mở lại ứng dụng
 
 - Đóng tab trình duyệt chỉ đóng trang, không dừng tiến trình.
@@ -196,11 +176,29 @@ Không chạy đồng bộ OHLC đồng thời với collector hoặc khi spool 
 
 ### 9. Xử lý sự cố thường gặp
 
+~~~mermaid
+flowchart TD
+    A["Dashboard trống / thiếu dữ liệu"] --> B{"Có database cục bộ?"}
+    B -- "Không" --> C["Xin bản SQLite demo riêng"]
+    B -- "Có" --> D{"API /api/status phản hồi?"}
+    D -- "Không" --> E["Kiểm tra cổng 8000/8501 và log backend"]
+    D -- "Có" --> F{"Cần realtime?"}
+    F -- "Không" --> G["Ngoài phiên: xem dữ liệu đã lưu"]
+    F -- "Có" --> H{"Collector và khóa SSI hoạt động?"}
+    H -- "Không" --> I["Cấu hình .env và chạy collector trong giờ"]
+    H -- "Có" --> J["Kiểm tra quote/trade/bar queue và log"]
+~~~
+
+<details>
+<summary>Các cách xử lý lỗi thường gặp</summary>
+
 1. **Trang không mở:** kiểm tra `http://127.0.0.1:8000/api/status` và `http://127.0.0.1:8501/_stcore/health`; đọc log backend ở `logs\fastapi-streamlit.err.log`. Nếu launcher báo cổng đã bị chiếm, không chạy thêm bản `app.py`; xác định dịch vụ nào đang nghe cổng trước. Nếu lệnh cài thư viện lỗi, chạy lại lệnh pip trong bước 2 và kiểm tra Internet.
 2. **Không có dữ liệu realtime:** xác nhận đang trong phiên, `.env` có khóa SSI hợp lệ và xem `/api/status` để phân biệt socket kết nối, đăng ký kênh, message nhận được và message đã ghi. Trạng thái `connected` riêng lẻ không chứng minh quote đã được lưu.
 3. **Có mục chờ ghi:** xem `spool_queue_depths` trong `/api/status` và `logs\ssi_worker.log`. Nếu tác vụ Task Scheduler đã cài, supervisor tiếp tục thử phát lại spool ngoài phiên kể cả khi web tắt. Nếu chưa cài tác vụ, cần khởi chạy `scripts\ssi_worker.py` ngoài phiên để phục hồi một lượt; không mở writer thứ hai khi lượt phục hồi đang chạy. Nếu lỗi DB còn tiếp diễn, không xóa spool/database; các mục sẽ được thử lại và vẫn được giữ trong spool.
 4. **Biểu đồ hoặc xếp hạng thiếu dữ liệu:** kiểm tra ngày OHLC gần nhất và độ phủ tại trang **Dữ liệu & phương pháp** cùng `/api/quality`. OHLC lịch sử không thể tái tạo quote sổ lệnh hay từng giao dịch WebSocket đã bỏ lỡ.
 5. **Giao diện còn trạng thái cũ sau cập nhật mã:** dùng nút làm mới của dashboard hoặc tải lại trình duyệt. Chỉ khởi động lại backend khi cần nạp phiên bản Python mới; không dừng collector đang thu thập.
+
+</details>
 
 ### Tự khởi chạy collector khi đăng nhập Windows
 
@@ -218,6 +216,9 @@ Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI Collector
 Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI Daily OHLC" -Confirm:$false
 Unregister-ScheduledTask -TaskName "Stock Liquidity Intelligence - SSI OHLC Catch-up" -Confirm:$false
 ```
+
+<details>
+<summary>Chi tiết vận hành, dữ liệu và phương pháp</summary>
 
 ## Đồng bộ mã nguồn lên GitHub
 
@@ -267,7 +268,11 @@ Schema INV-C `portfolio_positions` được tạo bằng migration bổ sung khi
 
 ### Quy tắc baseline và cơ sở ngưỡng
 
-Nhãn thuận lợi/căng thẳng dùng phân vị lịch sử riêng theo mã và cùng pha trong ngày: P25/P75 mô tả hai tứ phân vị thuận lợi; P90/P10 đánh dấu hai đuôi 10% căng thẳng. Baseline hiện dùng tối đa 10 phiên hoàn tất gần nhất và đồng thời cần đủ 10 phiên riêng biệt cùng tối thiểu 120 bar 1 phút hợp lệ. **120 bar là 120 quan sát theo phút, không phải 120 phiên giao dịch.** Nếu dữ liệu cùng pha chưa đủ bar, hệ thống gộp các pha hợp lệ của chính mã đó. Thiếu một trong hai điều kiện (10 phiên hoặc 120 bar), giao diện báo thiếu baseline và không gán nhãn. Cửa sổ 10 phiên là lựa chọn vận hành để tăng khả năng có mẫu, không đồng nghĩa đã được kiểm chứng thống kê hay tối ưu sinh lợi. Phân vị mẫu dùng nội suy Type 7 (Hyndman–Fan); các mức phần trăm là quy ước sàng lọc nội bộ, không phải ngưỡng bắt buộc của HOSE/HNX/UPCoM.
+![Minh họa điều kiện baseline: 10 phiên và 120 bar một phút](docs/images/baseline-window.svg)
+
+Baseline cần đồng thời tối thiểu **10 phiên hoàn tất riêng biệt** và **120 bar một phút hợp lệ**; 120 bar là quan sát theo phút, không phải 120 phiên. Hệ thống lấy tối đa 10 phiên gần nhất; nếu thiếu một điều kiện thì báo chưa đủ baseline và không gán nhãn. Mẫu cùng pha được ưu tiên, thiếu thì gộp các pha hợp lệ của chính mã đó.
+
+P25/P75 mô tả vùng thuận lợi; P90/P10 là hai đuôi căng thẳng. Phân vị dùng nội suy Type 7. Đây là quy ước sàng lọc nội bộ, chưa chứng minh khả năng dự báo/lợi nhuận và không phải ngưỡng bắt buộc của các sở.
 
 Cảnh báo mất cân bằng sổ lệnh dùng P90 của trị tuyệt đối queue imbalance trong baseline đủ điều kiện của cùng mã/sàn/pha; không dùng ngưỡng tuyệt đối 0,60 chung cho mọi mã. Cảnh báo cần ba bar hợp lệ liên tiếp để bỏ dao động đơn lẻ; thời gian chờ 15 phút chỉ hạn chế lặp thông báo, không phải ngưỡng dự báo.
 
@@ -276,6 +281,8 @@ Nhãn phiên thanh khoản đột biến chỉ được gắn khi giá trị/kh�
 ### Phân tích vị thế INV-C
 
 Trang Danh mục của tôi → Vị thế đang nắm giữ lưu số cổ phiếu, giá vốn, ngày mua và ghi chú trong SQLite cục bộ. Số phiên thoát ước tính được tính bằng số cổ phiếu / (ADV20 × tỷ lệ tham gia); cần đủ 20 phiên OHLC có khối lượng. Tỷ lệ tham gia mặc định 10%, người dùng có thể chọn 5–30%. Mô phỏng bán theo bid dùng snapshot SSI và tối đa ba mức hiển thị; kết quả không phải cam kết khớp lệnh và hệ thống không gửi lệnh.
+
+</details>
 
 ## Cấu hình thường dùng
 
