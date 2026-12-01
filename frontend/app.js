@@ -241,7 +241,7 @@ function updateConnectionDialog(data = state.status) {
   const feedLagging = ["delayed", "stale", "awaiting_persistence", "persistence_error", "persistence_stale", "degraded", "subscription_partial", "subscription_unverified"].includes(data.feed_state);
   button.disabled = active || outsideWindow;
   button.textContent = active ? (feedLagging ? "Collector đang chạy" : "Tiến trình đang hoạt động") : outsideWindow ? "Ngoài giờ kết nối" : "Kết nối dữ liệu";
-  if (disconnect) disconnect.hidden = !active || feedLagging;
+  if (disconnect) disconnect.hidden = !active;
   const headerButton = $("#open-connection-dialog");
   if (headerButton) headerButton.textContent = active ? "Trạng thái dữ liệu" : "Kết nối dữ liệu";
   const connectionStatus = String(data.connection_status || "").toLowerCase();
@@ -252,7 +252,7 @@ function updateConnectionDialog(data = state.status) {
     ? (data.collector_window_message||"Collector chỉ chạy trong khung giờ giao dịch.")+" Dữ liệu đã lưu vẫn xem được; nút kết nối sẽ mở khi tới giờ."
     : active
     ? feedLagging
-      ? "Collector vẫn chạy. Trạng thái quá hạn ở đây nghĩa là dữ liệu lưu trong SQLite đang chậm; bấm Kết nối sẽ không khởi động lại hoặc tạo worker mới."
+      ? "Collector vẫn chạy nhưng dữ liệu đang lưu chậm. Bạn có thể ngắt chủ động; worker sẽ dừng kết nối và thử xả hàng đợi an toàn. Mục chưa ghi được vẫn còn trong spool để phục hồi."
       : connectionStatus === "connected"
         ? "WebSocket SSI đã kết nối. Ngoài giờ giao dịch, hệ thống giữ dữ liệu gần nhất và chờ quote khi phiên mở lại."
         : "Tiến trình SSI đang hoạt động; hệ thống đang cập nhật trạng thái kết nối."
@@ -639,17 +639,21 @@ $("#connect-now").addEventListener("click", async () => {
 });
 $("#disconnect-data").addEventListener("click", async () => {
   const button = $("#disconnect-data");
+  if (!window.confirm("Dừng nhận dữ liệu SSI ngay bây giờ? Collector sẽ ngắt kết nối rồi thử ghi hết hàng đợi. Nếu ghi chưa xong, dữ liệu vẫn được giữ trong spool để phục hồi.")) return;
   button.disabled = true;
-  $("#connection-dialog-status").textContent = "Đang gửi yêu cầu ngắt kết nối…";
+  button.textContent = "Đang gửi lệnh dừng…";
+  $("#connection-dialog-status").textContent = "Đang yêu cầu dừng collector an toàn…";
   try {
-    await api("/api/collector/stop", { method: "POST" });
+    const result = await api("/api/collector/stop", { method: "POST" });
+    if (!result.ok) throw new Error(result.message || "Không nhận được xác nhận dừng.");
     localStorage.setItem("sli-collector-manually-stopped", "1");
-    $("#connection-dialog-status").textContent = "Đã gửi yêu cầu ngắt kết nối SSI.";
+    $("#connection-dialog-status").textContent = "Đã yêu cầu dừng collector. Worker đang xả hàng đợi; dữ liệu chưa ghi được vẫn được giữ để phục hồi.";
     window.setTimeout(refreshStatus, 1000);
-  } catch (_) {
-    $("#connection-dialog-status").textContent = "Chưa gửi được yêu cầu ngắt kết nối. Hãy thử lại.";
+  } catch (error) {
+    $("#connection-dialog-status").textContent = error.message || "Chưa gửi được yêu cầu ngắt kết nối. Hãy thử lại.";
   } finally {
     button.disabled = false;
+    button.textContent = "Ngắt kết nối SSI";
   }
 });
 

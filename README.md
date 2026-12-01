@@ -86,35 +86,46 @@ SLI chạy bằng ba thành phần riêng: FastAPI (API nội bộ, cổng 8000)
 - Khóa SSI FastConnect hợp lệ (`SSI_API_KEY`, `SSI_API_SECRET`) nếu cần thu thập dữ liệu thật. Dashboard và dữ liệu đã lưu vẫn có thể mở khi chưa cấu hình khóa.
 - Nếu database đã có sẵn, giữ nguyên thư mục `database`; không xóa hoặc đổi tên các file SQLite khi cập nhật mã nguồn.
 
-Mở PowerShell tại thư mục repository (thư mục có `app.py`) và xác nhận Python:
+Mở thư mục dự án trong VS Code rồi chọn **Terminal → New Terminal** để PowerShell tự mở đúng thư mục gốc (thư mục có `app.py`, `streamlit_app.py` và `requirements-streamlit.txt`). Hoặc mở PowerShell tại thư mục đó bằng File Explorer. Xác nhận trước khi tiếp tục:
 
 ```powershell
-Set-Location "C:\Project-cuoi-ki-_-Goi-1"
+if (-not (Test-Path .\app.py) -or -not (Test-Path .\streamlit_app.py) -or -not (Test-Path .\requirements-streamlit.txt)) {
+    throw "Bạn đang không ở thư mục gốc dự án. Hãy mở đúng thư mục có app.py."
+}
 py -3 --version
 ```
 
+Cần Python 3.10 trở lên. Nếu lệnh `py -3` không nhận diện được, cài Python từ python.org và bật tùy chọn Python Launcher; sau đó mở lại PowerShell.
+
 ### 2. Tạo môi trường Python
 
-Chỉ cần tạo môi trường lần đầu. Nếu `.venv` đã tồn tại và chạy được, bỏ lệnh tạo môi trường.
+Tạo môi trường lần đầu; nếu đã có thì lệnh sẽ dùng lại. Cài thư viện bằng Python trong môi trường dự án để tránh cài nhầm vào Python toàn máy:
 
 ```powershell
-py -3 -m venv .venv
+if (-not (Test-Path .\.venv\Scripts\python.exe)) {
+    py -3 -m venv .venv
+}
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements-streamlit.txt
 ```
 
-`requirements-streamlit.txt` cài bộ phụ thuộc đã khóa trong `requirements.lock`. Khi cập nhật repository và muốn đồng bộ lại thư viện, chạy lệnh cài đặt cuối thêm lần nữa.
+`requirements-streamlit.txt` cài bộ phụ thuộc đã khóa trong `requirements.lock`. Lần cài đầu cần Internet và có thể mất vài phút. Nếu cài bị ngắt, chạy lại hai lệnh pip ở trên.
 
-### 3. Tạo cấu hình cục bộ
+### 3. Chọn dữ liệu và cấu hình cục bộ
 
-Tạo `.env` nếu chưa có rồi mở để điền cấu hình:
+#### Chọn dữ liệu cần dùng
+
+- **Chỉ mở dashboard để xem dữ liệu đã lưu:** không cần khóa SSI. Database runtime bị loại khỏi Git, nên một bản clone mới có thể chưa có dữ liệu lịch sử. Nếu cần trình bày dữ liệu mẫu/lịch sử, người chuẩn bị dự án phải gửi riêng một bản SQLite đã kiểm tra và được phép chia sẻ; đặt đúng tên `database\sli.sqlite3`. Hãy xác nhận `DB_PATH` trong `.env` không trỏ sang nơi khác. Không chép file khi ứng dụng/worker đang ghi. Không nhận database thì ứng dụng vẫn mở được nhưng các bảng/biểu đồ lịch sử có thể trống.
+- **Thu thập dữ liệu SSI thật:** cần khóa SSI FastConnect hợp lệ do chủ tài khoản cung cấp. Chỉ khi được cấp khóa, tạo cấu hình cục bộ:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-Điền `SSI_API_KEY` và `SSI_API_SECRET` cục bộ. Giữ `DB_PATH=database/sli.sqlite3` để dùng vị trí mặc định. Không gửi khóa trong chat, không chụp/quay màn hình `.env` và không commit `.env` hoặc database. `.gitignore` loại trừ dữ liệu runtime và tệp bí mật.
+Điền `SSI_API_KEY` và `SSI_API_SECRET`; giữ `DB_PATH=database/sli.sqlite3` nếu dùng vị trí mặc định. Không gửi khóa trong chat, không chụp/quay màn hình `.env` và không commit `.env` hoặc database. Không có khóa thì dashboard không tự lấy dữ liệu realtime.
+
+Kiểm tra database trước buổi demo bằng lệnh `Test-Path .\database\sli.sqlite3`. Nếu kết quả là `False`, ứng dụng vẫn khởi chạy nhưng sẽ không có lịch sử để trình bày; hãy xin người chuẩn bị dự án gửi bản database mẫu riêng. Không đưa database runtime vào Git để giải quyết việc này.
 
 ### 4. Khởi chạy giao diện
 
@@ -128,6 +139,15 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 Launcher kiểm tra `/api/status` ở cổng 8000. Nếu API chưa chạy, nó khởi chạy FastAPI nền; khi FastAPI khởi động ngoài giờ, nó kiểm tra spool và yêu cầu worker phục hồi chạy nếu phát hiện dữ liệu chờ ghi. Sau đó launcher chạy/mở Streamlit tại <http://127.0.0.1:8501/>. Nếu dịch vụ đã khỏe mạnh, launcher dùng lại dịch vụ đó. Nếu cổng bị chiếm nhưng dịch vụ không phản hồi, launcher dừng với thông báo để tránh tạo tiến trình trùng hoặc dừng nhầm tiến trình đang ghi dữ liệu.
 
 Chỉ dùng URL **<http://127.0.0.1:8501/>** để mở dashboard. Cổng 8000 dành cho API và các trang trạng thái; không chạy `app.py` riêng, `streamlit run` riêng hay mở thêm bản giao diện thứ hai.
+
+Để xác nhận cả hai dịch vụ đã sẵn sàng, mở PowerShell thứ hai tại thư mục dự án và chạy:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8501/_stcore/health | Select-Object StatusCode
+Invoke-RestMethod http://127.0.0.1:8000/api/status
+```
+
+Lệnh đầu trả mã HTTP 200 là giao diện đã lên; lệnh sau trả JSON là backend phản hồi. Khi ngoài phiên, trạng thái `Ngoài phiên` và mốc dữ liệu đã lưu gần nhất là bình thường. Mở dashboard thành công không đồng nghĩa database đã có dữ liệu hoặc collector đang chạy.
 
 ### 5. Bắt đầu thu thập dữ liệu SSI
 
@@ -176,7 +196,7 @@ Không chạy đồng bộ OHLC đồng thời với collector hoặc khi spool 
 
 ### 9. Xử lý sự cố thường gặp
 
-1. **Trang không mở:** kiểm tra `http://127.0.0.1:8000/api/status` và `http://127.0.0.1:8501/_stcore/health`; đọc log backend ở `logs\fastapi-streamlit.err.log`. Nếu launcher báo cổng đã bị chiếm, không chạy thêm bản `app.py`; xác định dịch vụ nào đang nghe cổng trước.
+1. **Trang không mở:** kiểm tra `http://127.0.0.1:8000/api/status` và `http://127.0.0.1:8501/_stcore/health`; đọc log backend ở `logs\fastapi-streamlit.err.log`. Nếu launcher báo cổng đã bị chiếm, không chạy thêm bản `app.py`; xác định dịch vụ nào đang nghe cổng trước. Nếu lệnh cài thư viện lỗi, chạy lại lệnh pip trong bước 2 và kiểm tra Internet.
 2. **Không có dữ liệu realtime:** xác nhận đang trong phiên, `.env` có khóa SSI hợp lệ và xem `/api/status` để phân biệt socket kết nối, đăng ký kênh, message nhận được và message đã ghi. Trạng thái `connected` riêng lẻ không chứng minh quote đã được lưu.
 3. **Có mục chờ ghi:** xem `spool_queue_depths` trong `/api/status` và `logs\ssi_worker.log`. Nếu tác vụ Task Scheduler đã cài, supervisor tiếp tục thử phát lại spool ngoài phiên kể cả khi web tắt. Nếu chưa cài tác vụ, cần khởi chạy `scripts\ssi_worker.py` ngoài phiên để phục hồi một lượt; không mở writer thứ hai khi lượt phục hồi đang chạy. Nếu lỗi DB còn tiếp diễn, không xóa spool/database; các mục sẽ được thử lại và vẫn được giữ trong spool.
 4. **Biểu đồ hoặc xếp hạng thiếu dữ liệu:** kiểm tra ngày OHLC gần nhất và độ phủ tại trang **Dữ liệu & phương pháp** cùng `/api/quality`. OHLC lịch sử không thể tái tạo quote sổ lệnh hay từng giao dịch WebSocket đã bỏ lỡ.

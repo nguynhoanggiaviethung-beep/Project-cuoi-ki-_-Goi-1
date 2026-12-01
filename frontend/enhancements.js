@@ -34,8 +34,9 @@
       heavyAggregateRoute=/^\/api\/(market-depth|liquidity-map|rankings|intraday-profile|market-liquidity-intraday|market-liquidity-baseline)/.test(url),
       overviewReadModelRoute=/^\/api\/overview(?:\?|$)/.test(url),
       requestTimeout=historicalRoute||heavyAggregateRoute?15000:overviewReadModelRoute?8000:8000;
+    const fetchOptions={...options};delete fetchOptions.noStore;
     const isOverview=window.sliRoute==='overview'&&!options.noStore;
-    if(!isOverview){const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),requestTimeout);try{const r=await fetch(url,{...options,signal:options.signal||controller.signal});if(!r.ok)throw Error('HTTP '+r.status);return await r.json();}finally{clearTimeout(timeout);}}
+    if(!isOverview){const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),requestTimeout);try{const r=await fetch(url,{...fetchOptions,signal:options.signal||controller.signal});if(!r.ok)throw Error('HTTP '+r.status);return await r.json();}finally{clearTimeout(timeout);}}
     const currentKey=overviewFilterKey();
     if(overviewDataStore.filterKey&&overviewDataStore.filterKey!==currentKey){for(const entry of overviewDataStore.inflight.values())entry.controller.abort();overviewDataStore.inflight.clear();overviewDataStore.generation++;}
     overviewDataStore.filterKey=currentKey;
@@ -43,7 +44,7 @@
     if(previous&&now-previous.at<ttl){overviewDataStore.status[key]={state:'ready',at:previous.at};return previous.data;}
     if(overviewDataStore.inflight.has(key))return overviewDataStore.inflight.get(key).promise;
     const controller=new AbortController(),generation=overviewDataStore.generation,group=overviewSourceKey(url);overviewDataStore.status[key]={state:'loading',previous:previous?.data||null};setOverviewWidgetState(url,'loading');
-    const promise=(async()=>{const timeout=setTimeout(()=>controller.abort(),requestTimeout);try{const response=await fetch(url,{...options,signal:controller.signal,cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);const data=await response.json();if(generation!==overviewDataStore.generation)throw new DOMException('Đã hủy yêu cầu cũ','AbortError');overviewDataStore.cache.set(key,{data,at:Date.now()});overviewDataStore[group][key]=data;const empty=(Array.isArray(data.rows)&&!data.rows.length)||(Array.isArray(data.trades)&&!data.trades.length)||(Array.isArray(data.profile)&&!data.profile.length)||(Array.isArray(data.points)&&!data.points.length);overviewDataStore.status[key]={state:empty?'empty':'ready',at:Date.now()};setOverviewWidgetState(url,empty?'empty':'ready',data.message||data.note);for(const selector of overviewWidgetNodes(url)){const node=document.querySelector(selector);if(node)node.dataset.widgetReady='1';}if(url.includes('/api/status'))overviewDataStore.realtime.status=data;if(url.includes('/api/trades'))overviewDataStore.realtime.trades=data;if(url.includes('/api/overview'))overviewDataStore.realtime.quotes=data;return data;}catch(error){overviewDataStore.status[key]={state:error.name==='AbortError'?'loading':'error',error:error.message,previous:previous?.data||null};setOverviewWidgetState(url,previous?'stale':'error');if(previous)return previous.data;throw error;}finally{clearTimeout(timeout);overviewDataStore.inflight.delete(key);}})();
+    const promise=(async()=>{const timeout=setTimeout(()=>controller.abort(),requestTimeout);try{const response=await fetch(url,{...fetchOptions,signal:controller.signal,cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);const data=await response.json();if(generation!==overviewDataStore.generation)throw new DOMException('Đã hủy yêu cầu cũ','AbortError');overviewDataStore.cache.set(key,{data,at:Date.now()});overviewDataStore[group][key]=data;const empty=(Array.isArray(data.rows)&&!data.rows.length)||(Array.isArray(data.trades)&&!data.trades.length)||(Array.isArray(data.profile)&&!data.profile.length)||(Array.isArray(data.points)&&!data.points.length);overviewDataStore.status[key]={state:empty?'empty':'ready',at:Date.now()};setOverviewWidgetState(url,empty?'empty':'ready',data.message||data.note);for(const selector of overviewWidgetNodes(url)){const node=document.querySelector(selector);if(node)node.dataset.widgetReady='1';}if(url.includes('/api/status'))overviewDataStore.realtime.status=data;if(url.includes('/api/trades'))overviewDataStore.realtime.trades=data;if(url.includes('/api/overview'))overviewDataStore.realtime.quotes=data;return data;}catch(error){overviewDataStore.status[key]={state:error.name==='AbortError'?'loading':'error',error:error.message,previous:previous?.data||null};setOverviewWidgetState(url,previous?'stale':'error');if(previous)return previous.data;throw error;}finally{clearTimeout(timeout);overviewDataStore.inflight.delete(key);}})();
     overviewDataStore.inflight.set(key,{controller,promise});return promise;
   }
   let depthPayload=null,depthObserver=null,depthHoverIndex=-1;
@@ -518,7 +519,7 @@
     if(cached){applyMarketLiquidityBaseline(board,data.session_date,cached);return;}
     if(Date.now()<(marketLiquidityBaselineRetryAfter.get(key)||0))return;
     if(marketLiquidityBaselineRequests.has(key))return;
-    const promise=call(`/api/market-liquidity-baseline?board=${encodeURIComponent(board)}&session_date=${encodeURIComponent(data.session_date)}&scale=${encodeURIComponent(data.scale||1e9)}`)
+    const promise=call(`/api/market-liquidity-baseline?board=${encodeURIComponent(board)}&session_date=${encodeURIComponent(data.session_date)}&scale=${encodeURIComponent(data.scale||1e9)}`,{noStore:true,cache:'no-store'})
       .then(baseline=>{marketLiquidityBaselineCache.set(key,baseline);marketLiquidityBaselineRetryAfter.delete(key);applyMarketLiquidityBaseline(board,data.session_date,baseline);})
       .catch(()=>{marketLiquidityBaselineRetryAfter.set(key,Date.now()+15000);const session=document.querySelector('#market-liquidity-session');if(session&&marketLiquidityBoard===board)session.textContent=`Phiên ${formatVnDate(data.session_date)} · đang có đường hiện tại; sẽ tự thử lại phần tham chiếu`;})
       .finally(()=>marketLiquidityBaselineRequests.delete(key));
@@ -535,7 +536,7 @@
     else{host.style.height='128px';host.style.minHeight='120px';host.innerHTML=`<div class="empty-state">Đang tải dữ liệu GTGD sàn ${esc(board)} từ TradeMessage SSI…</div>`;}
     const session=document.querySelector('#market-liquidity-session');if(session)session.textContent=`Sàn ${board} · ${marketLiquidityPayload?'đang làm mới dữ liệu':'đang tải phiên…'}`;
     try{
-      const data=await call(`/api/market-liquidity-intraday?board=${encodeURIComponent(board)}`);
+      const data=await call(`/api/market-liquidity-intraday?board=${encodeURIComponent(board)}`,{noStore:true,cache:'no-store'});
       if(requestId!==marketLiquidityRequest||board!==(document.querySelector('#market-liquidity-board')?.value||'HOSE'))return;
       marketLiquidityPayload=data;marketLiquidityBoard=board;marketLiquidityFetchedAt=Date.now();marketLiquidityPayloadCache.set(board,{payload:data,fetchedAt:marketLiquidityFetchedAt});marketLiquiditySignature='';renderMarketLiquidityChart();
       if(session)session.textContent=data.session_date?`Sàn ${board} · Phiên ${formatVnDate(data.session_date)}${inSession?' · đang giao dịch':' · đã đóng cửa'} · đang tải tham chiếu`:`Sàn ${board} · chưa có phiên dữ liệu`;
